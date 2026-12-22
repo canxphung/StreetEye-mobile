@@ -26,7 +26,7 @@ class ContributionStore {
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
         options: OpenDatabaseOptions(
-          version: 1,
+          version: 2,
           // sqflite shares one connection per path by default, so closing a
           // disposed store would also close the one that replaced it.
           singleInstance: false,
@@ -40,7 +40,8 @@ class ContributionStore {
                 accuracy_m REAL,
                 heading_deg REAL,
                 speed_kmh REAL,
-                peak_accel_g REAL NOT NULL
+                peak_accel_g REAL NOT NULL,
+                trip_id TEXT
               )''');
             await db.execute('''
               CREATE TABLE outbox(
@@ -55,6 +56,11 @@ class ContributionStore {
                 result TEXT
               )''');
           },
+          onUpgrade: (db, oldVersion, newVersion) async {
+            if (oldVersion < 2) {
+              await db.execute('ALTER TABLE bump_candidates ADD COLUMN trip_id TEXT');
+            }
+          },
         ),
       );
 
@@ -66,6 +72,18 @@ class ContributionStore {
   Future<List<BumpCandidate>> candidates() async {
     final db = await _open();
     final rows = await db.query('bump_candidates', orderBy: 'observed_at, id');
+    return rows.map(BumpCandidate.fromRow).toList();
+  }
+
+  /// Returns unreviewed bumps recorded during one specific trip, oldest first.
+  Future<List<BumpCandidate>> candidatesForTrip(String tripId) async {
+    final db = await _open();
+    final rows = await db.query(
+      'bump_candidates',
+      where: 'trip_id = ?',
+      whereArgs: [tripId],
+      orderBy: 'observed_at, id',
+    );
     return rows.map(BumpCandidate.fromRow).toList();
   }
 

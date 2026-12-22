@@ -49,6 +49,7 @@ class BumpCandidate {
     required this.headingDeg,
     required this.speedKmh,
     required this.peakG,
+    this.tripId,
   });
 
   factory BumpCandidate.fromRow(Map<String, Object?> row) => BumpCandidate(
@@ -60,6 +61,7 @@ class BumpCandidate {
         headingDeg: row['heading_deg'] as double?,
         speedKmh: row['speed_kmh'] as double?,
         peakG: row['peak_accel_g'] as double,
+        tripId: row['trip_id'] as String?,
       );
 
   /// Also the client_event_id once confirmed.
@@ -74,6 +76,9 @@ class BumpCandidate {
   /// Peak vertical acceleration, gravity included.
   final double peakG;
 
+  /// Local trip identifier so post-ride review (E1) only shows bumps from that trip.
+  final String? tripId;
+
   Map<String, Object?> toRow() => {
         'id': id,
         'observed_at': observedAt.millisecondsSinceEpoch,
@@ -83,6 +88,7 @@ class BumpCandidate {
         'heading_deg': headingDeg,
         'speed_kmh': speedKmh,
         'peak_accel_g': peakG,
+        'trip_id': tripId,
       };
 }
 
@@ -225,4 +231,69 @@ abstract final class Contribution {
 
   static OutboxItem _item(String id, String path, DateTime createdAt, Map<String, Object?> body) =>
       OutboxItem(id: id, path: path, payload: jsonEncode(body), createdAt: createdAt.toUtc());
+}
+
+/// Verified server receipt returned by `POST /api/v1/reports` (201 or 200 replay).
+class ReportReceipt {
+  const ReportReceipt({
+    required this.reportId,
+    required this.clientEventId,
+    required this.accepted,
+    required this.eligibility,
+    required this.reasonCodes,
+    required this.eligibleForAlert,
+    this.hazardId,
+    this.dataMode,
+    this.source,
+    this.receivedAt,
+  });
+
+  final String reportId;
+  final String clientEventId;
+  final bool accepted;
+  final String eligibility;
+  final List<String> reasonCodes;
+  final bool eligibleForAlert;
+  final String? hazardId;
+  final String? dataMode;
+  final String? source;
+  final DateTime? receivedAt;
+
+  bool get needsReview => eligibility == 'needs_review';
+  bool get isIneligible => eligibility == 'ineligible';
+
+  /// Parses and validates a receipt body for [expectedClientEventId].
+  /// Returns null when malformed, not accepted, missing `report_id`, or
+  /// belonging to another event (so D3 never shows success falsely).
+  static ReportReceipt? tryParse(String? body, {required String expectedClientEventId}) {
+    if (body == null || body.isEmpty) return null;
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is! Map) return null;
+      if (decoded['accepted'] != true) return null;
+      final clientEventId = decoded['client_event_id'];
+      final reportId = decoded['report_id'];
+      if (clientEventId != expectedClientEventId) return null;
+      if (reportId is! String || reportId.isEmpty) return null;
+      final reasonsRaw = decoded['reason_codes'];
+      final reasons = reasonsRaw is List
+          ? [for (final r in reasonsRaw) if (r is String) r]
+          : const <String>[];
+      final receivedRaw = decoded['received_at'];
+      return ReportReceipt(
+        reportId: reportId,
+        clientEventId: clientEventId as String,
+        accepted: true,
+        eligibility: (decoded['eligibility'] as String?) ?? 'unknown',
+        reasonCodes: reasons,
+        eligibleForAlert: decoded['eligible_for_alert'] == true,
+        hazardId: decoded['hazard_id'] is String ? decoded['hazard_id'] as String : null,
+        dataMode: decoded['data_mode'] is String ? decoded['data_mode'] as String : null,
+        source: decoded['source'] is String ? decoded['source'] as String : null,
+        receivedAt: receivedRaw is String ? DateTime.tryParse(receivedRaw) : null,
+      );
+    } on FormatException {
+      return null;
+    }
+  }
 }

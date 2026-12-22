@@ -1,0 +1,528 @@
+import 'dart:async';
+import 'package:flutter/foundation.dart';
+import 'package:geolocator/geolocator.dart';
+import '../../services/maps/map_models.dart';
+import '../../services/maps/map_service.dart';
+import '../../services/maps/sample_map_service.dart';
+import '../../services/offline/offline_route_repository.dart';
+import '../../services/offline/route_snapshot.dart';
+import '../../services/radar/audio_radar_service.dart';
+import '../../services/radar/geofence_engine.dart';
+import '../../services/radar/location_service.dart';
+import '../../services/radar/radar_models.dart';
+import '../../services/sensors/bump_recorder.dart';
+
+/// Lifecycle states for the single active trip (B2 -> C2 -> C3 -> E1).
+enum TripPhase {
+  idle,
+  preview,
+  active,
+  ending,
+  review,
+}
+
+/// Snapshot of a finished trip handed to E1 post-ride review.
+class TripSummary {
+  const TripSummary({
+    required this.tripId,
+    required this.destinationName,
+    required this.routeSource,
+    required this.startedAt,
+    required this.endedAt,
+    required this.distanceMeters,
+  });
+
+  final String tripId;
+  final String destinationName;
+  final MapRouteSource routeSource;
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final double distanceMeters;
+
+  Duration get duration {
+    final diff = endedAt.difference(startedAt);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+}
+
+/// Thin interface over audio alerts so TripController tests need no TTS plugin.
+abstract interface class TripAudio {
+  bool get muted;
+  set muted(bool value);
+  Future<void> init();
+  void speakHazard(HazardPoint hazard);
+  void enqueue(String text);
+  Future<void> stop();
+}
+
+class RadarAudioAdapter implements TripAudio {
+  RadarAudioAdapter(this._service);
+  final AudioRadarService _service;
+
+  @override
+  bool get muted => _service.muted;
+  @override
+  set muted(bool value) => _service.muted = value;
+
+  @override
+  Future<void> init() => _service.init();
+
+  @override
+  void speakHazard(HazardPoint hazard) => _service.speakHazard(hazard);
+
+  @override
+  void enqueue(String text) => _service.enqueue(text);
+
+  @override
+  Future<void> stop() => _service.stop();
+}
+
+/// Coordinates the single active trip across B2, C2, C3, and E1.
+///
+/// Guarantees:
+/// - Previewing a route (C2) never starts GPS, sensors, or SQLite route caching.
+/// - Late responses from an earlier preview cannot overwrite a newer selection (T06).
+/// - Each trip receives a fresh [GeofenceEngine] and a fresh `tripId`.
+/// - Resuming a restored route reuses its stored `tripId` so bumps stay grouped (T04).
+/// - Ending a trip guards against double-taps, stops GPS/audio, awaits all bump
+///   saves, and clears the route cache before returning the summary for E1.
+class TripController extends ChangeNotifier {
+  TripController({
+    required this._mapService,
+    required this._routes,
+    required this._location,
+    required this._bumps,
+    required this._audio,
+    this.dataMode = 'demo',
+    DateTime Function()? now,
+  }) : _now = now ?? DateTime.now {
+    _routes.addListener(_onRouteRepoChanged);
+    _location.onPosition = _onPosition;
+    _location.onGpsWeakState = (weak) {
+      if (_gpsWeak == weak) return;
+      _gpsWeak = weak;
+      _changed();
+    };
+    _location.onModeChanged = (mode) {
+      if (_gpsMode == mode) return;
+      _gpsMode = mode;
+      _changed();
+    };
+  }
+
+  final MapService _mapService;
+  final OfflineRouteRepository _routes;
+  final LocationService _location;
+  final BumpRecorder _bumps;
+  final TripAudio _audio;
+  final String dataMode;
+  final DateTime Function() _now;
+
+  TripPhase _phase = TripPhase.idle;
+  int _previewSeq = 0;
+  bool _isPreviewLoading = false;
+  PlannedRoute? _previewRoute;
+  RouteSnapshot? _previewSnapshot;
+  Object? _previewRouteError;
+  Object? _previewSnapshotError;
+
+  PlannedRoute? _activeRoute;
+  String? _activeTripId;
+  DateTime? _tripStartedAt;
+  GeofenceEngine? _engine;
+  Position? _lastPosition;
+  bool _gpsWeak = false;
+  GpsMode _gpsMode = GpsMode.moving;
+  bool _restoredOfferPending = false;
+  bool _disposed = false;
+
+  TurnCuePoint? _approachingCue;
+  HazardPoint? _activeHazardAlert;
+  double? _activeHazardDistanceM;
+  Future<TripSummary?>? _endingFuture;
+  TripSummary? _lastSummary;
+
+  TripPhase get phase => _phase;
+  bool get isPreviewLoading => _isPreviewLoading;
+  PlannedRoute? get previewRoute => _previewRoute;
+  RouteSnapshot? get previewSnapshot => _previewSnapshot;
+  Object? get previewRouteError => _previewRouteError;
+  Object? get previewSnapshotError => _previewSnapshotError;
+
+  PlannedRoute? get activeRoute => _activeRoute;
+  String? get activeTripId => _activeTripId;
+  DateTime? get tripStartedAt => _tripStartedAt;
+  Position? get lastPosition => _lastPosition;
+  bool get gpsWeak => _gpsWeak;
+  GpsMode get gpsMode => _gpsMode;
+  bool get audioMuted => _audio.muted;
+  bool get restoredOfferPending => _restoredOfferPending && _routes.route != null && _phase == TripPhase.idle;
+  TripSummary? get lastSummary => _lastSummary;
+
+  TurnCuePoint? get approachingCue => _approachingCue;
+  HazardPoint? get activeHazardAlert => _activeHazardAlert;
+  double? get activeHazardDistanceM => _activeHazardDistanceM;
+
+  /// Hazards visible on the map right now (preview snapshot in C2, live non-expired in C3).
+  List<HazardPoint> get visibleHazards {
+    if (_phase == TripPhase.preview) {
+      return _previewSnapshot?.hazards ?? const [];
+    }
+    if (_phase == TripPhase.active) {
+      return _routes.hazards;
+    }
+    return const [];
+  }
+
+  /// Active route geometry shown on the shared map widget.
+  List<GeoPoint> get visibleRoutePoints {
+    if (_phase == TripPhase.preview && _previewRoute != null) {
+      return _previewRoute!.points;
+    }
+    if (_phase == TripPhase.active) {
+      if (_activeRoute != null) return _activeRoute!.points;
+      final stored = _routes.route;
+      if (stored != null) {
+        return [for (final c in stored.coordinates) GeoPoint.fromGeoJson(c)];
+      }
+    }
+    return const [];
+  }
+
+  /// Next maneuver from the provider as fallback text when no StreetEye cue matches (M03).
+  RouteManeuver? get nextProviderManeuver {
+    final route = _activeRoute;
+    if (route == null || route.maneuvers.isEmpty) return null;
+    final pos = _lastPosition;
+    if (pos == null) return route.maneuvers.first;
+    RouteManeuver? nearest;
+    var best = double.infinity;
+    for (final m in route.maneuvers) {
+      final d = GeofenceEngine.haversineMeters(
+        pos.latitude,
+        pos.longitude,
+        m.location.latitude,
+        m.location.longitude,
+      );
+      if (d < best) {
+        best = d;
+        nearest = m;
+      }
+    }
+    return nearest;
+  }
+
+  double? distanceTo(double lat, double lng) {
+    final pos = _lastPosition;
+    if (pos == null) return null;
+    return GeofenceEngine.haversineMeters(pos.latitude, pos.longitude, lat, lng);
+  }
+
+  void markRestoredRouteAvailable() {
+    if (_routes.route != null && _phase == TripPhase.idle) {
+      _restoredOfferPending = true;
+      _changed();
+    }
+  }
+
+  void dismissRestoredOffer() {
+    _restoredOfferPending = false;
+    unawaited(_routes.endRoute());
+    _changed();
+  }
+
+  void toggleMute() {
+    _audio.muted = !_audio.muted;
+    _changed();
+  }
+
+  /// Plans a route and fetches its preview snapshot in memory without starting tracking.
+  Future<void> previewDestination(PlaceLocation destination) async {
+    final seq = ++_previewSeq;
+    _phase = TripPhase.preview;
+    _isPreviewLoading = true;
+    _previewRoute = null;
+    _previewSnapshot = null;
+    _previewRouteError = null;
+    _previewSnapshotError = null;
+    _changed();
+
+    final origin = _defaultOriginFor(destination);
+    PlannedRoute planned;
+    try {
+      planned = await _mapService.planRoute(
+        origin: origin,
+        destination: destination,
+        dataMode: dataMode,
+      );
+    } on Exception catch (e) {
+      if (seq != _previewSeq || _disposed) return;
+      _isPreviewLoading = false;
+      _previewRouteError = e;
+      _changed();
+      return;
+    }
+
+    if (seq != _previewSeq || _disposed) return;
+    _previewRoute = planned;
+    _changed();
+
+    try {
+      final snapshot = await _routes.fetchPreviewSnapshot(planned.toRouteRequest());
+      if (seq != _previewSeq || _disposed) return;
+      _previewSnapshot = snapshot;
+    } on Exception catch (e) {
+      if (seq != _previewSeq || _disposed) return;
+      _previewSnapshotError = e;
+    } finally {
+      if (seq == _previewSeq && !_disposed) {
+        _isPreviewLoading = false;
+        _changed();
+      }
+    }
+  }
+
+  /// Cancels C2 preview cleanly: never starts GPS, sensors, or SQLite route caching.
+  void cancelPreview() {
+    _previewSeq++;
+    _isPreviewLoading = false;
+    _previewRoute = null;
+    _previewSnapshot = null;
+    _previewRouteError = null;
+    _previewSnapshotError = null;
+    if (_phase == TripPhase.preview) {
+      _phase = TripPhase.idle;
+    }
+    _changed();
+  }
+
+  /// Starts C3 navigation from the current C2 preview route.
+  Future<void> startTrip() async {
+    final route = _previewRoute;
+    if (route == null || _phase == TripPhase.active || _phase == TripPhase.ending) return;
+
+    final tripId = _generateTripId();
+    _previewSeq++;
+    _activeRoute = route;
+    _activeTripId = tripId;
+    _tripStartedAt = _now().toUtc();
+    _engine = GeofenceEngine();
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _previewRoute = null;
+    _previewSnapshot = null;
+    _previewRouteError = null;
+    _previewSnapshotError = null;
+    _restoredOfferPending = false;
+    _lastSummary = null;
+    _phase = TripPhase.active;
+    _changed();
+
+    _bumps.startTrip(tripId: tripId);
+    unawaited(_audio.init());
+    unawaited(_routes.startRoute(route.toRouteRequest(), tripId: tripId));
+    await _location.start();
+  }
+
+  /// Switches the active route cleanly (e.g., ĐHQG -> Quận 10, T06).
+  Future<void> switchActiveRoute(PlannedRoute route) async {
+    if (_phase != TripPhase.active) return;
+    _activeRoute = route;
+    _engine = GeofenceEngine();
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _changed();
+    await _routes.startRoute(route.toRouteRequest(), tripId: _activeTripId);
+  }
+
+  /// Resumes a route restored from SQLite only after explicit user consent.
+  Future<void> resumeRestoredTrip() async {
+    final stored = _routes.route;
+    if (stored == null || _phase == TripPhase.active || _phase == TripPhase.ending) return;
+
+    final tripId = _routes.tripId ?? _generateTripId();
+    _activeTripId = tripId;
+    _activeRoute = PlannedRoute(
+      routeRevision: stored.routeRevision,
+      origin: GeoPoint.fromGeoJson(stored.coordinates.first),
+      destination: PlaceLocation(
+        refId: stored.routeRevision,
+        name: 'Tuyến đang đi',
+        address: 'Khôi phục từ bộ nhớ cục bộ',
+        point: GeoPoint.fromGeoJson(stored.coordinates.last),
+        source: _mapService.source,
+      ),
+      coordinates: stored.coordinates,
+      maneuvers: const [],
+      distanceMeters: stored.lengthMeters,
+      durationSeconds: (stored.lengthMeters / 8.33).round().clamp(60, 36000),
+      source: _mapService.source,
+      dataMode: stored.dataMode,
+    );
+    _tripStartedAt = _now().toUtc();
+    _engine = GeofenceEngine();
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _restoredOfferPending = false;
+    _lastSummary = null;
+    _phase = TripPhase.active;
+    _changed();
+
+    _bumps.startTrip(tripId: tripId);
+    unawaited(_audio.init());
+    unawaited(_routes.refresh());
+    await _location.start();
+  }
+
+  /// Ends the active trip with a double-tap guard and returns its summary for E1.
+  Future<TripSummary?> endTrip() {
+    final inFlight = _endingFuture;
+    if (inFlight != null) return inFlight;
+    if (_phase != TripPhase.active) return Future.value(null);
+
+    final run = _finishTrip();
+    _endingFuture = run;
+    return run.whenComplete(() => _endingFuture = null);
+  }
+
+  Future<TripSummary> _finishTrip() async {
+    _phase = TripPhase.ending;
+    _changed();
+
+    final summary = TripSummary(
+      tripId: _activeTripId ?? '',
+      destinationName: _activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
+      routeSource: _activeRoute?.source ?? _mapService.source,
+      startedAt: _tripStartedAt ?? _now().toUtc(),
+      endedAt: _now().toUtc(),
+      distanceMeters: _activeRoute?.distanceMeters ?? _routes.route?.lengthMeters ?? 0,
+    );
+
+    await _location.stop();
+    await _audio.stop();
+    await _bumps.endTrip();
+    await _routes.endRoute();
+
+    _engine = null;
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _activeRoute = null;
+    _activeTripId = null;
+    _tripStartedAt = null;
+    _lastSummary = summary;
+    _phase = TripPhase.review;
+    _changed();
+    return summary;
+  }
+
+  /// Returns to B2 after closing E1 post-ride review.
+  void finishReview() {
+    _lastSummary = null;
+    if (_phase == TripPhase.review) {
+      _phase = TripPhase.idle;
+      _changed();
+    }
+  }
+
+  GeoPoint _defaultOriginFor(PlaceLocation destination) {
+    if (destination.refId == SampleMapService.dhqgDestination.refId) {
+      return SampleMapService.dhqgOrigin;
+    }
+    if (destination.refId == SampleMapService.q10Destination.refId) {
+      return SampleMapService.q10Origin;
+    }
+    final pos = _lastPosition;
+    if (pos != null) {
+      return GeoPoint(latitude: pos.latitude, longitude: pos.longitude);
+    }
+    return SampleMapService.dhqgOrigin;
+  }
+
+  void _onPosition(Position pos) {
+    _lastPosition = pos;
+    if (_phase != TripPhase.active) {
+      _changed();
+      return;
+    }
+
+    _bumps.addFix(pos);
+
+    final engine = _engine;
+    final hazards = _routes.hazards;
+    final cues = _routes.turnCues;
+
+    if (engine != null) {
+      final alerts = engine.evaluate(
+        userLat: pos.latitude,
+        userLng: pos.longitude,
+        userHeading: pos.heading,
+        hazards: hazards,
+        turnCues: cues,
+        onApproachingTurn: (cue) {
+          _approachingCue = cue;
+          _audio.enqueue(cue.instructionVi);
+        },
+        onPassedTurn: (maneuverId) {
+          if (_approachingCue?.maneuverId == maneuverId) {
+            _approachingCue = null;
+          }
+        },
+      );
+
+      for (final h in alerts) {
+        _activeHazardAlert = h;
+        _activeHazardDistanceM =
+            GeofenceEngine.haversineMeters(pos.latitude, pos.longitude, h.lat, h.lng);
+        _audio.speakHazard(h);
+      }
+
+      // Refresh distance to currently shown hazard alert, or clear if passed/expired.
+      final active = _activeHazardAlert;
+      if (active != null) {
+        final stillLive = hazards.any((h) => h.id == active.id);
+        final dist = GeofenceEngine.haversineMeters(pos.latitude, pos.longitude, active.lat, active.lng);
+        if (!stillLive || dist > 120) {
+          _activeHazardAlert = null;
+          _activeHazardDistanceM = null;
+        } else {
+          _activeHazardDistanceM = dist;
+        }
+      }
+    }
+
+    _changed();
+  }
+
+  void _onRouteRepoChanged() {
+    if (_phase == TripPhase.active && _routes.status == RouteDataStatus.expired) {
+      // C10: immediately clear active alerts and landmark cues once snapshot expires.
+      _approachingCue = null;
+      _activeHazardAlert = null;
+      _activeHazardDistanceM = null;
+    }
+    _changed();
+  }
+
+  int _tripSeq = 0;
+  String _generateTripId() {
+    _tripSeq++;
+    return 'trip-${_now().toUtc().millisecondsSinceEpoch}-$_tripSeq';
+  }
+
+  void _changed() {
+    if (!_disposed) notifyListeners();
+  }
+
+  @override
+  void dispose() {
+    _disposed = true;
+    _routes.removeListener(_onRouteRepoChanged);
+    unawaited(_location.stop());
+    unawaited(_audio.stop());
+    super.dispose();
+  }
+}

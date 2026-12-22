@@ -1,0 +1,195 @@
+import 'package:material_ui/material_ui.dart';
+import '../../services/contributions/contribution.dart';
+import '../../services/contributions/contribution_repository.dart';
+import '../../services/offline/offline_route_repository.dart';
+import '../../services/radar/location_service.dart';
+import '../../ui/theme/app_spacing.dart';
+import '../../ui/widgets/app_banner.dart';
+import '../../ui/widgets/app_icon.dart';
+import '../../ui/widgets/report_fab.dart';
+import '../../ui/widgets/trip_panel.dart';
+import '../../ui/widgets/trip_status.dart';
+import '../../ui/widgets/turn_banner.dart';
+import 'trip_controller.dart';
+
+/// C3: Active navigation overlay mounted above the shared [StreetEyeMapView].
+class NavigationOverlay extends StatelessWidget {
+  const NavigationOverlay({
+    super.key,
+    required this.trip,
+    required this.routes,
+    required this.contributions,
+    required this.onReport,
+    required this.onEndTrip,
+  });
+
+  final TripController trip;
+  final OfflineRouteRepository routes;
+  final ContributionRepository contributions;
+  final VoidCallback onReport;
+  final VoidCallback onEndTrip;
+
+  @override
+  Widget build(BuildContext context) {
+    final banner = _buildTopBanner();
+    final notice = _buildSingleNotice();
+    final route = trip.activeRoute;
+    final ending = trip.phase == TripPhase.ending;
+
+    return Stack(
+      children: [
+        Positioned(
+          left: 0,
+          right: 0,
+          top: 0,
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              banner,
+              if (notice != null)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(AppSpace.s16, AppSpace.s8, AppSpace.s16, 0),
+                  child: notice,
+                ),
+            ],
+          ),
+        ),
+        Positioned(
+          right: AppSpace.s16,
+          bottom: 120 + MediaQuery.paddingOf(context).bottom * 0.5,
+          child: ReportFab(
+            onPressed: ending ? () {} : onReport,
+          ),
+        ),
+        Positioned(
+          left: 0,
+          right: 0,
+          bottom: 0,
+          child: TripPanel(
+            timeLeft: route == null ? 'Đang dẫn đường' : _formatMinutes(route.durationSeconds),
+            details: _detailsText(),
+            exitLabel: ending ? 'Đang dừng...' : 'Kết thúc',
+            onVoice: trip.toggleMute,
+            onExit: ending ? () {} : onEndTrip,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _buildTopBanner() {
+    final hazard = trip.activeHazardAlert;
+    if (hazard != null) {
+      final dist = trip.activeHazardDistanceM?.round() ?? 0;
+      final (icon, label) = switch (hazard.type) {
+        'pothole' => (AppIcons.pothole, 'Ổ gà phía trước'),
+        'flood' => (AppIcons.flood, 'Đường ngập phía trước'),
+        'roadwork' => (AppIcons.construction, 'Công trình phía trước'),
+        _ => (AppIcons.alert, 'Điểm nguy hiểm phía trước'),
+      };
+      return TurnBanner(
+        icon: icon,
+        distance: '$dist m',
+        instruction: label,
+        urgent: dist <= 20,
+      );
+    }
+
+    final cue = trip.approachingCue;
+    if (cue != null) {
+      final dist = trip.distanceTo(cue.lat, cue.lng)?.round() ?? 0;
+      return TurnBanner(
+        icon: AppIcons.turnLeft,
+        distance: '$dist m',
+        instruction: cue.instructionVi.isNotEmpty ? cue.instructionVi : cue.landmarkNameVi,
+        noPhotoNote: true,
+      );
+    }
+
+    final maneuver = trip.nextProviderManeuver;
+    if (maneuver != null) {
+      final dist = trip.distanceTo(maneuver.location.latitude, maneuver.location.longitude)?.round();
+      return TurnBanner(
+        icon: AppIcons.turnLeft,
+        distance: dist != null ? '$dist m' : 'Đi tiếp',
+        instruction: maneuver.instructionVi,
+        noPhotoNote: true,
+      );
+    }
+
+    return TurnBanner(
+      icon: AppIcons.navigation,
+      distance: trip.gpsMode == GpsMode.stopped ? 'Đang dừng' : 'Đang chạy',
+      instruction: trip.activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
+    );
+  }
+
+  Widget? _buildSingleNotice() {
+    final routeStatus = routes.status;
+    if (routeStatus == RouteDataStatus.expired) {
+      return AppBanner(
+        type: AppBannerType.error,
+        message: 'Dữ liệu cảnh báo đã hết hạn · tạm ngừng cảnh báo (C10).',
+        action: 'Tải lại',
+        onAction: routes.refresh,
+      );
+    }
+    if (routeStatus == RouteDataStatus.offline) {
+      final mins = routes.remaining?.inMinutes ?? 0;
+      return AppBanner(
+        type: AppBannerType.offline,
+        message: 'Ngoại tuyến · dùng dữ liệu đã lưu, còn $mins phút (C9).',
+        action: 'Thử lại',
+        onAction: routes.refresh,
+      );
+    }
+    if (trip.gpsWeak) {
+      return const TripStatus(
+        type: TripStatusType.warning,
+        title: 'Tín hiệu GPS yếu',
+        detail: 'Đang chờ độ chính xác tốt hơn để cảnh báo và gắn vị trí báo cáo.',
+      );
+    }
+    final queued = contributions.count(OutboxStatus.queued);
+    if (queued > 0) {
+      if (contributions.waitingForLogin) {
+        return const TripStatus(
+          type: TripStatusType.info,
+          title: 'Chờ phiên đăng nhập để gửi',
+          detail: 'Báo cáo đã lưu an toàn trên máy và sẽ tự gửi khi khôi phục phiên.',
+        );
+      }
+      if (contributions.hasItemsForAnotherOwner) {
+        return const TripStatus(
+          type: TripStatusType.warning,
+          title: 'Chờ đúng tài khoản gửi trước đó',
+          detail: 'Một số báo cáo được giữ lại để không tạo bản sao trên server.',
+        );
+      }
+      return TripStatus(
+        type: TripStatusType.info,
+        title: 'D5 · $queued báo cáo chờ mạng',
+        detail: 'Sẽ tự gửi lại khi có kết nối mà không làm trùng bản ghi.',
+      );
+    }
+    return null;
+  }
+
+  String _detailsText() {
+    final route = trip.activeRoute;
+    final distText = route == null
+        ? ''
+        : (route.distanceMeters < 1000
+            ? '${route.distanceMeters.round()} m'
+            : '${(route.distanceMeters / 1000).toStringAsFixed(1)} km');
+    final sourceNote = route?.source.labelVi ?? 'Đang theo dõi';
+    final muteNote = trip.audioMuted ? ' · Đã tắt tiếng' : '';
+    final gpsNote = ' · GPS ${trip.gpsMode.interval.inSeconds}s';
+    return '$distText · $sourceNote$gpsNote$muteNote';
+  }
+
+  static String _formatMinutes(int seconds) {
+    final mins = (seconds / 60).ceil().clamp(1, 999);
+    return '$mins phút';
+  }
+}

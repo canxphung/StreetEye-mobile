@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:collection';
 import 'package:audio_session/audio_session.dart';
 import 'package:flutter_tts/flutter_tts.dart';
@@ -7,9 +8,21 @@ class AudioRadarService {
   final FlutterTts _tts = FlutterTts();
   final Queue<String> _queue = Queue<String>();
   bool _isSpeaking = false;
+  bool _muted = false;
+  bool _initialized = false;
   AudioSession? _session;
 
+  bool get muted => _muted;
+  set muted(bool value) {
+    _muted = value;
+    if (value) {
+      unawaited(stop());
+    }
+  }
+
   Future<void> init() async {
+    if (_initialized) return;
+    _initialized = true;
     _session = await AudioSession.instance;
     await _session!.configure(const AudioSessionConfiguration(
       avAudioSessionCategory: AVAudioSessionCategory.playback,
@@ -33,6 +46,7 @@ class AudioRadarService {
   }
 
   void speakHazard(HazardPoint h) {
+    if (_muted) return;
     final label = switch (h.type) {
       'pothole' => 'ổ gà',
       'roadwork' => 'công trình đang thi công',
@@ -43,12 +57,13 @@ class AudioRadarService {
   }
 
   void enqueue(String text) {
+    if (_muted) return;
     _queue.add(text);
     if (!_isSpeaking) _processQueue();
   }
 
   Future<void> _processQueue() async {
-    if (_queue.isEmpty) return;
+    if (_muted || _queue.isEmpty) return;
     _isSpeaking = true;
     final text = _queue.removeFirst();
 
@@ -56,8 +71,21 @@ class AudioRadarService {
     await _tts.speak(text);
   }
 
-  Future<void> dispose() async {
+  /// Clears queued alerts and stops active speech (used when ending a trip).
+  Future<void> stop() async {
     _queue.clear();
-    await _tts.stop();
+    _isSpeaking = false;
+    try {
+      await _tts.stop();
+    } on Exception {
+      // Ignore TTS engine teardown issues on devices without speech data.
+    }
+    try {
+      await _session?.setActive(false);
+    } on Exception {
+      // Ignore audio session deactivation failures.
+    }
   }
+
+  Future<void> dispose() => stop();
 }

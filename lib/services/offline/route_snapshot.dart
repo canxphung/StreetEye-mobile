@@ -1,4 +1,99 @@
+import 'dart:convert';
+import '../radar/geofence_engine.dart';
 import '../radar/radar_models.dart';
+
+/// Protocol limits returned by `GET /api/v1/config`.
+class RouteLimits {
+  const RouteLimits({
+    this.maxRequestBytes = 1048576,
+    this.maxRoutePoints = 2000,
+    this.maxManeuvers = 200,
+    this.maxRouteLengthM = 50000,
+    this.maxSnapshotHazards = 500,
+    this.maxSnapshotCues = 200,
+    this.maxPageSize = 200,
+    this.snapshotTtlSeconds = 1800,
+  });
+
+  factory RouteLimits.fromJson(Map<String, dynamic> json) => RouteLimits(
+        maxRequestBytes: (json['max_request_bytes'] as num).toInt(),
+        maxRoutePoints: (json['max_route_points'] as num).toInt(),
+        maxManeuvers: (json['max_maneuvers'] as num).toInt(),
+        maxRouteLengthM: (json['max_route_length_m'] as num).toInt(),
+        maxSnapshotHazards: (json['max_snapshot_hazards'] as num).toInt(),
+        maxSnapshotCues: (json['max_snapshot_cues'] as num).toInt(),
+        maxPageSize: (json['max_page_size'] as num).toInt(),
+        snapshotTtlSeconds: (json['snapshot_ttl_seconds'] as num).toInt(),
+      );
+
+  final int maxRequestBytes;
+  final int maxRoutePoints;
+  final int maxManeuvers;
+  final int maxRouteLengthM;
+  final int maxSnapshotHazards;
+  final int maxSnapshotCues;
+  final int maxPageSize;
+  final int snapshotTtlSeconds;
+}
+
+/// Experimental client timing/accuracy thresholds returned by `GET /api/v1/config`.
+class ExperimentalConfig {
+  const ExperimentalConfig({
+    this.maxAccuracyM = 30,
+    this.futureClockSkewSeconds = 300,
+    this.routeCorridorM = 50,
+    this.quickFlagTimeoutSeconds = 4,
+    this.verificationTimeoutSeconds = 5,
+  });
+
+  factory ExperimentalConfig.fromJson(Map<String, dynamic> json) => ExperimentalConfig(
+        maxAccuracyM: (json['max_accuracy_m'] as num).toDouble(),
+        futureClockSkewSeconds: (json['future_clock_skew_seconds'] as num).toInt(),
+        routeCorridorM: (json['route_corridor_m'] as num).toDouble(),
+        quickFlagTimeoutSeconds: (json['quick_flag_timeout_seconds'] as num).toInt(),
+        verificationTimeoutSeconds: (json['verification_timeout_seconds'] as num).toInt(),
+      );
+
+  final double maxAccuracyM;
+  final int futureClockSkewSeconds;
+  final double routeCorridorM;
+  final int quickFlagTimeoutSeconds;
+  final int verificationTimeoutSeconds;
+}
+
+/// Payload of `GET /api/v1/config`.
+class ClientConfig {
+  const ClientConfig({
+    this.apiVersion = 'v1',
+    this.policyVersion = 'default',
+    this.confidencePolicyStatus = 'draft',
+    this.limits = const RouteLimits(),
+    this.experimental = const ExperimentalConfig(),
+  });
+
+  factory ClientConfig.fromJson(Object? payload) {
+    try {
+      final json = payload as Map<String, dynamic>;
+      return ClientConfig(
+        apiVersion: json['api_version'] as String,
+        policyVersion: json['policy_version'] as String,
+        confidencePolicyStatus: json['confidence_policy_status'] as String,
+        limits: RouteLimits.fromJson(json['limits'] as Map<String, dynamic>),
+        experimental: ExperimentalConfig.fromJson(json['experimental'] as Map<String, dynamic>),
+      );
+    } on TypeError catch (e) {
+      throw FormatException('Unexpected config format: $e');
+    } on NoSuchMethodError catch (e) {
+      throw FormatException('Unexpected config format: $e');
+    }
+  }
+
+  final String apiVersion;
+  final String policyVersion;
+  final String confidencePolicyStatus;
+  final RouteLimits limits;
+  final ExperimentalConfig experimental;
+}
 
 /// Body of `POST /api/v1/route-snapshots`. The route itself comes from the map (P1).
 class RouteRequest {
@@ -21,6 +116,47 @@ class RouteRequest {
 
   bool isSameRoute(RouteRequest other) =>
       routeRevision == other.routeRevision && dataMode == other.dataMode;
+
+  /// Total route distance in meters computed from [coordinates].
+  double get lengthMeters {
+    var total = 0.0;
+    for (var i = 1; i < coordinates.length; i++) {
+      final prev = coordinates[i - 1];
+      final curr = coordinates[i];
+      total += GeofenceEngine.haversineMeters(prev[1], prev[0], curr[1], curr[0]);
+    }
+    return total;
+  }
+
+  /// Validates the request against [limits] before hitting the server.
+  /// Throws [FormatException] with a human-readable Vietnamese reason on failure.
+  void validateLimits(RouteLimits limits) {
+    if (coordinates.length < 2) {
+      throw const FormatException('Tuyến đường cần ít nhất 2 điểm tọa độ.');
+    }
+    if (coordinates.length > limits.maxRoutePoints) {
+      throw FormatException(
+        'Tuyến quá dài (${coordinates.length} điểm, tối đa ${limits.maxRoutePoints}).',
+      );
+    }
+    if (maneuvers.length > limits.maxManeuvers) {
+      throw FormatException(
+        'Quá nhiều mốc rẽ (${maneuvers.length}, tối đa ${limits.maxManeuvers}).',
+      );
+    }
+    final meters = lengthMeters;
+    if (meters > limits.maxRouteLengthM) {
+      throw FormatException(
+        'Tuyến vượt giới hạn ${(limits.maxRouteLengthM / 1000).toStringAsFixed(0)} km.',
+      );
+    }
+    final bytes = utf8.encode(jsonEncode(toJson())).length;
+    if (bytes > limits.maxRequestBytes) {
+      throw FormatException(
+        'Dữ liệu tuyến vượt giới hạn kích thước ($bytes / ${limits.maxRequestBytes} byte).',
+      );
+    }
+  }
 
   Map<String, dynamic> toJson() => {
         'data_mode': dataMode,
@@ -97,13 +233,21 @@ class RouteSnapshot {
 
 /// A snapshot together with the request that produced it and when it arrived.
 class CachedRoute {
-  CachedRoute({required this.request, required this.snapshot, required this.receivedAt});
+  CachedRoute({
+    required this.request,
+    required this.snapshot,
+    required this.receivedAt,
+    this.tripId,
+  });
 
   final RouteRequest request;
   final RouteSnapshot snapshot;
 
   /// Phone clock at the moment the snapshot arrived.
   final DateTime receivedAt;
+
+  /// Local trip identifier so bumps recorded before and after a restart stay grouped.
+  final String? tripId;
 
   /// Expiry times use the server clock. Counting from [receivedAt] keeps them right
   /// on phones whose own clock is wrong.
