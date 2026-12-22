@@ -38,12 +38,15 @@ class BumpRecorder extends ChangeNotifier {
   final _detector = BumpDetector();
 
   StreamSubscription<AccelSample>? _sub;
+  final Set<Future<void>> _pendingSaves = {};
+  String? _tripId;
   Object? _error;
   bool _mounted = false;
   double _shownMaxG = 0;
   bool _disposed = false;
 
   bool get recording => _sub != null;
+  String? get tripId => _tripId;
   bool get mounted => _mounted;
   int get detected => _detector.detected;
   Map<BumpIgnoreReason, int> get ignored => _detector.ignored;
@@ -52,8 +55,9 @@ class BumpRecorder extends ChangeNotifier {
   /// Last sensor or storage error, if any.
   Object? get error => _error;
 
-  void startTrip() {
+  void startTrip({String? tripId}) {
     if (_sub != null || _disposed) return;
+    _tripId = tripId ?? newEventId();
     _detector.reset();
     _error = null;
     _mounted = false;
@@ -65,15 +69,27 @@ class BumpRecorder extends ChangeNotifier {
     _changed();
   }
 
-  /// Stops listening and saves a bump that was still in progress.
+  /// Stops listening, flushes any bump still in progress, and waits for every
+  /// in-flight save to finish before returning so E1 never misses a bump.
   Future<void> endTrip() async {
     final sub = _sub;
-    if (sub == null) return;
+    if (sub == null) {
+      if (_pendingSaves.isNotEmpty) {
+        await Future.wait(_pendingSaves.toList());
+      }
+      return;
+    }
     _sub = null;
     _mounted = false;
     await sub.cancel();
     final last = _detector.flush(_now());
-    if (last != null) await _save(last);
+    if (last != null) {
+      await _trackSave(last);
+    }
+    if (_pendingSaves.isNotEmpty) {
+      await Future.wait(_pendingSaves.toList());
+    }
+    _tripId = null;
     _changed();
   }
 
@@ -95,7 +111,7 @@ class BumpRecorder extends ChangeNotifier {
     // samples with the same clock as GPS fixes.
     final ignoredBefore = _detector.ignoredTotal;
     final event = _detector.addSample(s.x, s.y, s.z, _now());
-    if (event != null) unawaited(_save(event));
+    if (event != null) unawaited(_trackSave(event));
 
     final mounted = _detector.mounted;
     final maxG = _detector.tripMaxG;
@@ -106,7 +122,14 @@ class BumpRecorder extends ChangeNotifier {
     }
   }
 
-  Future<void> _save(BumpEvent event) async {
+  Future<void> _trackSave(BumpEvent event) {
+    final tripId = _tripId;
+    final future = _save(event, tripId: tripId);
+    _pendingSaves.add(future);
+    return future.whenComplete(() => _pendingSaves.remove(future));
+  }
+
+  Future<void> _save(BumpEvent event, {String? tripId}) async {
     final fix = event.fix;
     try {
       await _onBump(BumpCandidate(
@@ -118,6 +141,7 @@ class BumpRecorder extends ChangeNotifier {
         headingDeg: fix.headingDeg,
         speedKmh: fix.speedKmh,
         peakG: event.peakG,
+        tripId: tripId,
       ));
     } on Exception catch (e) {
       _error = e;

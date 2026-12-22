@@ -15,14 +15,20 @@ class RouteCacheStore {
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
         options: OpenDatabaseOptions(
-          version: 1,
+          version: 2,
           onCreate: (db, _) => db.execute('''
             CREATE TABLE route_cache(
               slot INTEGER PRIMARY KEY CHECK (slot = 1),
               request TEXT NOT NULL,
               snapshot TEXT NOT NULL,
-              received_at INTEGER NOT NULL
+              received_at INTEGER NOT NULL,
+              trip_id TEXT
             )'''),
+          onUpgrade: (db, oldVersion, newVersion) async {
+            if (oldVersion < 2) {
+              await db.execute('ALTER TABLE route_cache ADD COLUMN trip_id TEXT');
+            }
+          },
         ),
       );
 
@@ -36,6 +42,7 @@ class RouteCacheStore {
         'request': jsonEncode(route.request.toJson()),
         'snapshot': jsonEncode(route.snapshot.json),
         'received_at': route.receivedAt.millisecondsSinceEpoch,
+        'trip_id': route.tripId,
       },
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
@@ -53,6 +60,7 @@ class RouteCacheStore {
             jsonDecode(row['request'] as String) as Map<String, dynamic>),
         snapshot: RouteSnapshot.fromJson(jsonDecode(row['snapshot'] as String)),
         receivedAt: DateTime.fromMillisecondsSinceEpoch(row['received_at'] as int),
+        tripId: row['trip_id'] as String?,
       );
     } on FormatException {
       await clear();

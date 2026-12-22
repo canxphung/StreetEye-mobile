@@ -44,16 +44,25 @@ class OfflineRouteRepository extends ChangeNotifier {
   final DateTime Function() _now;
 
   RouteRequest? _route;
+  String? _tripId;
   CachedRoute? _cached;
   RouteRequest? _refreshing;
   Object? _lastError;
+  bool _connectionOffline = false;
   int _failures = 0;
   Timer? _refreshTimer;
   Timer? _expiryTimer;
   bool _disposed = false;
 
+  /// Optional limits from `GET /api/v1/config` checked before posting a route.
+  RouteLimits? routeLimits;
+
   RouteRequest? get route => _route;
+  String? get tripId => _tripId;
   bool get isRefreshing => _route != null && identical(_refreshing, _route);
+
+  /// Connection signal separated from snapshot expiry (true when last network call failed).
+  bool get isConnectionOffline => _connectionOffline;
 
   /// Why the last refresh failed, or null if it succeeded.
   Object? get lastError => _lastError;
@@ -71,11 +80,33 @@ class OfflineRouteRepository extends ChangeNotifier {
     return _failures > 0 ? RouteDataStatus.offline : RouteDataStatus.fresh;
   }
 
+  /// Fetches a snapshot for preview (C2) purely in memory without modifying
+  /// the active route or touching SQLite cache.
+  Future<RouteSnapshot> fetchPreviewSnapshot(RouteRequest request) async {
+    final limits = routeLimits;
+    if (limits != null) request.validateLimits(limits);
+    try {
+      final snapshot = await _api.createRouteSnapshot(request);
+      if (!snapshot.isFor(request)) {
+        throw const FormatException('Snapshot belongs to another route');
+      }
+      _connectionOffline = false;
+      return snapshot;
+    } on ApiException {
+      _connectionOffline = false;
+      rethrow;
+    } on Exception {
+      _connectionOffline = true;
+      rethrow;
+    }
+  }
+
   /// Picks up the route that was active when the app was closed. Returns false if none.
   Future<bool> restore() async {
     final cached = await _loadFromDisk();
     if (cached == null || _route != null || _disposed) return false;
     _route = cached.request;
+    _tripId = cached.tripId;
     _cached = cached;
     _changed();
     await refresh();
@@ -83,8 +114,9 @@ class OfflineRouteRepository extends ChangeNotifier {
   }
 
   /// Uses the cached copy at once when there is one, then asks the server for new data.
-  Future<void> startRoute(RouteRequest request) async {
+  Future<void> startRoute(RouteRequest request, {String? tripId}) async {
     _route = request;
+    _tripId = tripId ?? _tripId;
     _failures = 0;
     _lastError = null;
     if (_cached?.request.isSameRoute(request) != true) _cached = null;
@@ -95,6 +127,7 @@ class OfflineRouteRepository extends ChangeNotifier {
       if (!_isCurrent(request)) return;
       if (cached != null && cached.request.isSameRoute(request)) {
         _cached = cached;
+        _tripId ??= cached.tripId;
         _changed();
       }
     }
@@ -104,6 +137,7 @@ class OfflineRouteRepository extends ChangeNotifier {
   /// Forgets the route, on disk too, so no trip history is kept.
   Future<void> endRoute() async {
     _route = null;
+    _tripId = null;
     _cached = null;
     _failures = 0;
     _lastError = null;
@@ -119,20 +153,34 @@ class OfflineRouteRepository extends ChangeNotifier {
     notifyListeners();
 
     try {
+      final limits = routeLimits;
+      if (limits != null) route.validateLimits(limits);
       final snapshot = await _api.createRouteSnapshot(route);
       // The rider may have changed or ended the route while the request was running.
       if (!_isCurrent(route)) return;
       if (!snapshot.isFor(route)) {
         throw const FormatException('Snapshot belongs to another route');
       }
-      final cached = CachedRoute(request: route, snapshot: snapshot, receivedAt: _now());
+      final cached = CachedRoute(
+        request: route,
+        snapshot: snapshot,
+        receivedAt: _now(),
+        tripId: _tripId,
+      );
       _cached = cached;
       _failures = 0;
+      _connectionOffline = false;
       _lastError = null;
       await _saveToDisk(cached);
+    } on ApiException catch (e) {
+      if (!_isCurrent(route)) return;
+      _failures++;
+      _connectionOffline = false;
+      _lastError = e;
     } on Exception catch (e) {
       if (!_isCurrent(route)) return;
       _failures++;
+      _connectionOffline = e is! FormatException;
       _lastError = e;
     } finally {
       if (identical(_refreshing, route)) _refreshing = null;

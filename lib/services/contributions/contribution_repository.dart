@@ -44,6 +44,7 @@ class ContributionRepository extends ChangeNotifier {
   Future<void>? _flushing;
   bool _flushAgain = false;
   bool _waitingForLogin = false;
+  String? _activeUserId;
   Object? _lastError;
   int _failures = 0;
   Timer? _retryTimer;
@@ -53,8 +54,30 @@ class ContributionRepository extends ChangeNotifier {
   /// Bumps for the post-ride review, oldest first.
   List<BumpCandidate> get pendingBumps => _bumps;
 
+  /// Bumps recorded during [tripId] only (used by E1 so trips never mix).
+  List<BumpCandidate> pendingBumpsForTrip(String? tripId) {
+    if (tripId == null) return const [];
+    return [for (final b in _bumps) if (b.tripId == tripId) b];
+  }
+
   /// Everything in the outbox, including recently sent and rejected items.
   List<OutboxItem> get items => _items;
+  OutboxItem? itemById(String id) {
+    for (final item in _items) {
+      if (item.id == id) return item;
+    }
+    return null;
+  }
+
+  /// True if there are queued items owned by a different account than the active one.
+  bool get hasItemsForAnotherOwner {
+    final active = _activeUserId;
+    if (active == null) return false;
+    return _items.any(
+      (i) => i.status == OutboxStatus.queued && i.owner != null && i.owner != active,
+    );
+  }
+
   int count(OutboxStatus status) => _items.where((i) => i.status == status).length;
 
   bool get isSending => _flushing != null;
@@ -67,6 +90,9 @@ class ContributionRepository extends ChangeNotifier {
 
   /// When the next automatic attempt is due, if one is scheduled.
   DateTime? get nextRetryAt => _nextRetryAt;
+
+  /// Last signed-in user id seen by the repository.
+  String? get activeUserId => _activeUserId;
 
   /// Loads what was saved before the app closed and sends what is pending.
   Future<void> start() async {
@@ -147,6 +173,7 @@ class ContributionRepository extends ChangeNotifier {
     _nextRetryAt = null;
 
     var session = await _sessions.current();
+    _activeUserId = session?.userId;
     _waitingForLogin = session == null;
     if (session == null) return;
 
@@ -186,6 +213,26 @@ class ContributionRepository extends ChangeNotifier {
       _lastError = null;
       await _reload();
     }
+  }
+
+  /// Controlled idempotency replay for T05 verification: resends the exact
+  /// stored payload of [id] under its original owner account without altering
+  /// the outbox row's payload or creating a new UUID.
+  Future<ContributionResponse?> replayItem(String id) async {
+    final item = itemById(id);
+    if (item == null) return null;
+    final session = await _sessions.current();
+    if (session == null) {
+      _waitingForLogin = true;
+      _changed();
+      return null;
+    }
+    if (item.owner != null && item.owner != session.userId) {
+      _lastError = StateError('Cannot replay item owned by another account');
+      _changed();
+      return null;
+    }
+    return _api.postContribution(item.path, item.payload, session.accessToken);
   }
 
   /// Returns null when the request did not get an answer; a retry is then scheduled.
