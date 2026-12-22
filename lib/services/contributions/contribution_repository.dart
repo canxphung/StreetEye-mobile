@@ -69,6 +69,20 @@ class ContributionRepository extends ChangeNotifier {
     return null;
   }
 
+  /// Returns the latest verification vote queued or completed for [hazardId].
+  OutboxItem? latestVerificationForHazard(String hazardId, {DateTime? since}) {
+    final targetPath = '/api/v1/hazards/${Uri.encodeComponent(hazardId)}/verifications';
+    OutboxItem? latest;
+    for (final item in _items) {
+      if (item.path != targetPath) continue;
+      if (since != null && item.createdAt.isBefore(since)) continue;
+      if (latest == null || !item.createdAt.isBefore(latest.createdAt)) {
+        latest = item;
+      }
+    }
+    return latest;
+  }
+
   /// True if there are queued items owned by a different account than the active one.
   bool get hasItemsForAnotherOwner {
     final active = _activeUserId;
@@ -163,6 +177,8 @@ class ContributionRepository extends ChangeNotifier {
         await _reload();
       } on Exception catch (e) {
         _lastError = e;
+      } finally {
+        _changed();
       }
     }
   }

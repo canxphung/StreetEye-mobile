@@ -14,11 +14,8 @@ import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_button.dart';
 import '../../ui/widgets/app_chip.dart';
 import '../../ui/widgets/app_icon.dart';
-import '../../ui/widgets/app_status_badge.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/app_top_bar.dart';
-import '../../ui/widgets/hazard_detail_sheet.dart';
-import '../../ui/widgets/hazard_marker.dart' as ui;
 import '../c_navigation/background_permission_dialog.dart';
 import '../c_navigation/destination_search_screen.dart';
 import '../c_navigation/navigation_overlay.dart';
@@ -30,6 +27,7 @@ import '../d_report/session_expired_dialog.dart';
 import '../e_review/trip_review_screen.dart';
 import 'area_hazards_controller.dart';
 import 'diagnostics_sheet.dart';
+import 'hazard_detail_modal.dart';
 import 'map_status_overlays.dart';
 import 'streeteye_map_view.dart';
 
@@ -259,65 +257,64 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   }
 
   void _openHazardDetail(HazardPoint h) {
-    final uiType = switch (h.type) {
-      'pothole' => ui.HazardType.pothole,
-      'flood' => ui.HazardType.flood,
-      'roadwork' => ui.HazardType.construction,
-      _ => ui.HazardType.unknown,
-    };
     final pos = _trip.lastPosition;
-    final dist = _trip.distanceTo(h.lat, h.lng);
-    final subtitle = dist != null
-        ? 'Cách ${dist.round()} m'
-        : 'Tọa độ ${h.lat.toStringAsFixed(4)}, ${h.lng.toStringAsFixed(4)}';
-
-    Future<void> vote(VerificationResult result) async {
-      final lat = pos?.latitude ?? h.lat;
-      final lng = pos?.longitude ?? h.lng;
-      await _deps.contributions.enqueue(
-        Contribution.verification(
-          hazardId: h.id,
-          result: result,
-          dataMode: _deps.config.dataMode,
-          latitude: lat,
-          longitude: lng,
-          accuracyM: pos?.accuracy,
-          observedAt: DateTime.now().toUtc(),
-        ),
-      );
-      if (!mounted) return;
-      Navigator.of(context).pop();
-      showAppToast(
-        context,
-        type: AppToastType.info,
-        title: 'Đã ghi nhận phản hồi',
-        message: 'Đang gửi xác minh lên server.',
-      );
-    }
-
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
-      builder: (_) => HazardDetailSheet(
-        type: uiType,
-        title: uiType.label,
-        subtitle: subtitle,
-        status: h.alertEligible ? HazardStatus.active : HazardStatus.pending,
-        verified: h.alertEligible,
-        showMarker: true,
-        confidenceLabel: h.alertEligible ? 'Đủ điều kiện' : 'Chưa xác thực',
-        confidence: h.alertEligible ? 0.8 : 0.3,
-        confirmations: h.warningLabel == 'unverified' ? 'Chưa đủ' : 'Đã duyệt',
-        confirmationsWindow: 'trên tuyến',
-        updated: h.severity,
-        updatedSuffix: 'mức độ',
-        question: 'Bạn vừa đi qua? Điểm này còn không?',
-        footnote: 'Báo cáo được xếp hàng an toàn và chỉ gửi khi có mạng.',
-        onStillThere: () => vote(VerificationResult.stillPresent),
-        onGone: () => vote(VerificationResult.cleared),
+      builder: (_) => HazardDetailModal(
+        hazard: h,
+        contributions: _deps.contributions,
+        dataMode: _deps.config.dataMode,
+        distanceMeters: _trip.distanceTo(h.lat, h.lng),
+        latitude: pos?.latitude,
+        longitude: pos?.longitude,
+        accuracyM: pos?.accuracy,
       ),
     );
+  }
+
+  /// C4 -> C23 / C15: submits a post-pass vote through the outbox and shows a brief toast.
+  Future<void> _votePostPass(HazardPoint h, VerificationResult result) async {
+    final pos = _trip.lastPosition;
+    final eventId = newEventId();
+    await _deps.contributions.enqueue(
+      Contribution.verification(
+        id: eventId,
+        hazardId: h.id,
+        result: result,
+        dataMode: _deps.config.dataMode,
+        latitude: pos?.latitude ?? h.lat,
+        longitude: pos?.longitude ?? h.lng,
+        accuracyM: pos?.accuracy,
+        observedAt: DateTime.now().toUtc(),
+      ),
+    );
+    if (!mounted) return;
+    final item = _deps.contributions.itemById(eventId);
+    final label = HazardCopy.forHazard(h).title;
+    if (item?.status == OutboxStatus.sent) {
+      showAppToast(
+        context,
+        type: AppToastType.success,
+        title: 'Đã ghi nhận · cảm ơn bạn',
+        message: '$label đã được cập nhật',
+      );
+    } else if (item?.status == OutboxStatus.rejected) {
+      showAppToast(
+        context,
+        type: AppToastType.error,
+        title: 'Chưa gửi được phiếu',
+        message: 'Thử lại khi dừng xe.',
+      );
+    } else {
+      showAppToast(
+        context,
+        type: AppToastType.offline,
+        title: 'Đã lưu phiếu trên máy',
+        message: 'Đang offline · sẽ tự gửi khi có mạng',
+      );
+    }
   }
 
   @override
@@ -398,6 +395,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                   onReport: _openQuickReport,
                   onEndTrip: () => _endTrip(openReview: true),
                   onGoHomeFromArrival: () => _endTrip(openReview: false),
+                  onVotePostPass: _votePostPass,
                 ),
             ],
           );

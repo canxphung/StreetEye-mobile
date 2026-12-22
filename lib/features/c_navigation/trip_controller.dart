@@ -99,6 +99,12 @@ class TripController extends ChangeNotifier {
   /// Window in which passing the final segment direction also counts as arrival (C20).
   static const passedEndDistanceMeters = 60.0;
 
+  /// C4: post-pass verification prompt is shown only below 10 km/h for rider safety.
+  static const safePromptMaxSpeedMps = 10.0 / 3.6;
+
+  /// Drop a queued C4 prompt once the rider is far beyond the hazard.
+  static const postPassMaxDistanceMeters = 250.0;
+
   TripController({
     required this._mapService,
     required this._routes,
@@ -154,6 +160,9 @@ class TripController extends ChangeNotifier {
   TurnCuePoint? _approachingCue;
   HazardPoint? _activeHazardAlert;
   double? _activeHazardDistanceM;
+  HazardPoint? _pendingPostPassHazard;
+  HazardPoint? _activePostPassPrompt;
+  final Set<String> _promptedHazardIds = {};
   Future<TripSummary?>? _endingFuture;
   TripSummary? _lastSummary;
 
@@ -207,6 +216,13 @@ class TripController extends ChangeNotifier {
   TurnCuePoint? get approachingCue => _approachingCue;
   HazardPoint? get activeHazardAlert => _activeHazardAlert;
   double? get activeHazardDistanceM => _activeHazardDistanceM;
+  HazardPoint? get activePostPassPrompt => _activePostPassPrompt;
+
+  void dismissPostPassPrompt() {
+    if (_activePostPassPrompt == null) return;
+    _activePostPassPrompt = null;
+    _changed();
+  }
 
   /// Hazards visible on the map right now (preview snapshot in C2, live non-expired in C3).
   List<HazardPoint> get visibleHazards {
@@ -356,6 +372,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
@@ -382,6 +401,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
@@ -418,6 +440,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
@@ -465,6 +490,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
@@ -562,10 +590,39 @@ class TripController extends ChangeNotifier {
                 ) >
                 90;
         if (!stillLive || dist > 120 || behind) {
+          if (behind && stillLive && !_promptedHazardIds.contains(active.id)) {
+            _pendingPostPassHazard = active;
+          }
           _activeHazardAlert = null;
           _activeHazardDistanceM = null;
         } else {
           _activeHazardDistanceM = dist;
+        }
+      }
+
+      // C4: evaluate safe-speed gate (< 10 km/h) for post-pass verification prompt.
+      final shown = _activePostPassPrompt;
+      if (shown != null) {
+        if (pos.speed >= safePromptMaxSpeedMps) {
+          _activePostPassPrompt = null;
+        }
+      } else {
+        final candidate = _pendingPostPassHazard;
+        if (candidate != null) {
+          final stillLive = hazards.any((h) => h.id == candidate.id);
+          final dist = GeofenceEngine.haversineMeters(
+            pos.latitude,
+            pos.longitude,
+            candidate.lat,
+            candidate.lng,
+          );
+          if (!stillLive || dist > postPassMaxDistanceMeters) {
+            _pendingPostPassHazard = null;
+          } else if (pos.speed < safePromptMaxSpeedMps) {
+            _activePostPassPrompt = candidate;
+            _promptedHazardIds.add(candidate.id);
+            _pendingPostPassHazard = null;
+          }
         }
       }
     }
@@ -614,6 +671,8 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
     _audio.enqueue('Bạn đã đến nơi.');
     unawaited(_location.stop());
     _changed();

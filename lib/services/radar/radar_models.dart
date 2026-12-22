@@ -1,6 +1,6 @@
 class HazardPoint {
   final String id;
-  final String type; // e.g., "pothole", "roadwork", "unknown"
+  final String type; // e.g., "pothole", "roadwork", "flood", "unknown"
   final String severity;
   final double lat;
   final double lng;
@@ -8,6 +8,10 @@ class HazardPoint {
   final bool alertEligible;
   final String? warningLabel;
   final DateTime? expiresAt;
+  final String? status; // e.g., "pending", "active"
+  final double? confidenceScore;
+  final DateTime? lastObservedAt;
+  final DateTime? updatedAt;
 
   HazardPoint({
     required this.id,
@@ -19,6 +23,10 @@ class HazardPoint {
     required this.alertEligible,
     this.warningLabel,
     this.expiresAt,
+    this.status,
+    this.confidenceScore,
+    this.lastObservedAt,
+    this.updatedAt,
   });
 
   factory HazardPoint.fromJson(Map<String, dynamic> json) {
@@ -33,6 +41,10 @@ class HazardPoint {
       alertEligible: json['alert_eligible'] == true,
       warningLabel: json['warning_label'],
       expiresAt: DateTime.tryParse(json['expires_at'] ?? ''),
+      status: json['status'] is String ? json['status'] as String : null,
+      confidenceScore: (json['confidence_score'] as num?)?.toDouble(),
+      lastObservedAt: DateTime.tryParse(json['last_observed_at'] ?? ''),
+      updatedAt: DateTime.tryParse(json['updated_at'] ?? ''),
     );
   }
 }

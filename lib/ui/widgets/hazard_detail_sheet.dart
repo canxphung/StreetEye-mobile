@@ -7,8 +7,18 @@ import 'app_icon.dart';
 import 'app_status_badge.dart';
 import 'hazard_marker.dart';
 
+/// Vote UI state reflected from the local outbox (B8, B9, B10).
+enum HazardVoteState {
+  idle,
+  sending,
+  sent,
+  queuedOffline,
+  failed,
+}
+
 /// The bottom sheet with a hazard's details and the "Vẫn còn / Đã hết" vote.
 ///
+/// Covers B4–B7, B12, B13 (type × status variants) and B8–B10 (vote states).
 /// Set [showMarker] when the sheet opens from a pin on the map or the route
 /// preview: the header then shows the map pin. Otherwise it shows the type
 /// icon (B4).
@@ -29,6 +39,8 @@ class HazardDetailSheet extends StatelessWidget {
     required this.footnote,
     this.verified = true,
     this.showMarker = false,
+    this.showStats = true,
+    this.voteState = HazardVoteState.idle,
     this.photos = const [],
     this.onStillThere,
     this.onGone,
@@ -46,6 +58,8 @@ class HazardDetailSheet extends StatelessWidget {
   final HazardStatus status;
   final bool verified;
   final bool showMarker;
+  final bool showStats;
+  final HazardVoteState voteState;
 
   /// For example "Cao".
   final String confidenceLabel;
@@ -100,19 +114,21 @@ class HazardDetailSheet extends StatelessWidget {
           ),
           const SizedBox(height: 16),
           _header(),
-          const SizedBox(height: 16),
-          IntrinsicHeight(
-            child: Row(
-              crossAxisAlignment: CrossAxisAlignment.stretch,
-              children: [
-                Expanded(child: _confidenceTile()),
-                const SizedBox(width: 8),
-                Expanded(child: _statTile('Xác nhận', confirmations, confirmationsWindow)),
-                const SizedBox(width: 8),
-                Expanded(child: _statTile('Cập nhật', updated, updatedSuffix)),
-              ],
+          if (showStats) ...[
+            const SizedBox(height: 16),
+            IntrinsicHeight(
+              child: Row(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Expanded(child: _confidenceTile()),
+                  const SizedBox(width: 8),
+                  Expanded(child: _statTile('Xác nhận', confirmations, confirmationsWindow)),
+                  const SizedBox(width: 8),
+                  Expanded(child: _statTile('Cập nhật', updated, updatedSuffix)),
+                ],
+              ),
             ),
-          ),
+          ],
           const SizedBox(height: 16),
           Text(
             photos.isEmpty ? 'Chưa có ảnh đã duyệt' : 'Ảnh chứng cứ đã duyệt (${photos.length})',
@@ -134,29 +150,7 @@ class HazardDetailSheet extends StatelessWidget {
             ),
           ],
           const SizedBox(height: 16),
-          Text(question, style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary)),
-          const SizedBox(height: 16),
-          Row(
-            children: [
-              Expanded(
-                child: AppButton(
-                  label: 'Vẫn còn',
-                  icon: AppIcons.alert,
-                  variant: AppButtonVariant.danger,
-                  onPressed: voting ? null : onStillThere,
-                ),
-              ),
-              const SizedBox(width: 10),
-              Expanded(
-                child: AppButton(
-                  label: 'Đã hết',
-                  icon: AppIcons.check,
-                  variant: AppButtonVariant.success,
-                  onPressed: voting ? null : onGone,
-                ),
-              ),
-            ],
-          ),
+          _voteSection(),
           const SizedBox(height: 16),
           Text(footnote, style: AppText.caption.copyWith(color: AppColors.textMuted)),
           if (onBackToMap != null) ...[
@@ -165,6 +159,51 @@ class HazardDetailSheet extends StatelessWidget {
           ],
         ],
       ),
+    );
+  }
+
+  Widget _voteSection() {
+    if (voteState == HazardVoteState.sent) {
+      return Text(
+        'Bạn đã bỏ phiếu cho điểm này hôm nay',
+        style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
+      );
+    }
+    if (voteState == HazardVoteState.queuedOffline) {
+      return Text(
+        'Bạn đã bỏ phiếu · chờ gửi khi có mạng',
+        style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
+      );
+    }
+    final busy = voting || voteState == HazardVoteState.sending;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        Text(question, style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary)),
+        const SizedBox(height: 16),
+        Row(
+          children: [
+            Expanded(
+              child: AppButton(
+                label: 'Vẫn còn',
+                icon: AppIcons.alert,
+                variant: AppButtonVariant.danger,
+                loading: busy,
+                onPressed: busy ? null : onStillThere,
+              ),
+            ),
+            const SizedBox(width: 10),
+            Expanded(
+              child: AppButton(
+                label: 'Đã hết',
+                icon: AppIcons.check,
+                variant: AppButtonVariant.success,
+                onPressed: busy ? null : onGone,
+              ),
+            ),
+          ],
+        ),
+      ],
     );
   }
 
