@@ -60,6 +60,28 @@ class _ControllableMapService implements MapService {
   void dispose() {}
 }
 
+Position _fix(double lat, double lng) => Position(
+      latitude: lat,
+      longitude: lng,
+      timestamp: DateTime.utc(2026, 12, 23),
+      accuracy: 30,
+      altitude: 0,
+      altitudeAccuracy: 0,
+      heading: 0,
+      headingAccuracy: 0,
+      speed: 0,
+      speedAccuracy: 0,
+    );
+
+/// A Bách Khoa address, outside both demo regions, so the route origin comes from the rider.
+const _realPlace = PlaceLocation(
+  refId: 'auto:bk',
+  name: 'Đại học Bách khoa',
+  address: '268 Lý Thường Kiệt',
+  point: GeoPoint(latitude: 10.7725, longitude: 106.6580),
+  source: MapRouteSource.live,
+);
+
 /// Polls real time until [done] holds, for work started with `unawaited` that a test cannot await.
 Future<void> _until(bool Function() done, {Duration timeout = const Duration(seconds: 5)}) async {
   final deadline = DateTime.now().add(timeout);
@@ -275,4 +297,64 @@ void main() {
     expect(audio.stopped, greaterThanOrEqualTo(1));
     expect(await store.load(), isNull);
   });
+
+  TripController locatingTrip(Future<Position?> Function() locate) {
+    final routes = OfflineRouteRepository(
+      store: RouteCacheStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      api: StreetEyeApi(baseUrl: 'https://api.test', client: MockClient((_) async => http.Response('{}', 503))),
+    );
+    final trip = TripController(
+      mapService: SampleMapService(),
+      routes: routes,
+      location: LocationService(openStream: (_) => const Stream.empty(), locate: locate),
+      bumps: BumpRecorder(openSensor: () => const Stream.empty(), onBump: (_) async {}),
+      audio: _FakeAudio(),
+    );
+    addTearDown(() {
+      trip.dispose();
+      routes.dispose();
+    });
+    return trip;
+  }
+
+  test('B2 gets one position without a trip, and a real destination is routed from it', () async {
+    var asked = 0;
+    final trip = locatingTrip(() async {
+      asked++;
+      return _fix(10.7680, 106.6668);
+    });
+
+    await Future.wait([trip.refreshLocation(), trip.refreshLocation()]);
+    expect(asked, 1, reason: 'concurrent callers share one request');
+    expect(trip.phase, TripPhase.idle);
+    expect(trip.lastPosition?.latitude, 10.7680);
+    expect(trip.locationIssue, isNull);
+
+    await trip.previewDestination(_realPlace);
+    expect(trip.visibleRoutePoints.first, const GeoPoint(latitude: 10.7680, longitude: 106.6668));
+  });
+
+  test('Previewing a real place asks for a position first when there is none', () async {
+    final trip = locatingTrip(() async => _fix(10.7700, 106.6600));
+    await trip.previewDestination(_realPlace);
+    expect(trip.visibleRoutePoints.first, const GeoPoint(latitude: 10.7700, longitude: 106.6600));
+  });
+
+  test('Demo destinations keep their demo origin whatever the GPS says', () async {
+    final trip = locatingTrip(() async => _fix(10.7700, 106.6600));
+    await trip.refreshLocation();
+    await trip.previewDestination(SampleMapService.dhqgDestination);
+    expect(trip.visibleRoutePoints.first, SampleMapService.dhqgOrigin);
+  });
+
+  test('Location switched off is reported; without any position the route falls back to the demo origin', () async {
+    final trip = locatingTrip(() async => throw const LocationServiceDisabledException());
+    await trip.refreshLocation();
+    expect(trip.locationIssue, LocationIssue.servicesOff);
+    expect(trip.lastPosition, isNull);
+
+    await trip.previewDestination(_realPlace);
+    expect(trip.visibleRoutePoints.first, SampleMapService.dhqgOrigin);
+  });
+
 }

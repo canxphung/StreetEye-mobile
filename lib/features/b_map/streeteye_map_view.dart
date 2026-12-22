@@ -1,4 +1,6 @@
 import 'dart:math' as math;
+import 'package:flutter_map/flutter_map.dart';
+import 'package:latlong2/latlong.dart' show LatLng;
 import 'package:material_ui/material_ui.dart';
 import '../../services/maps/map_models.dart';
 import '../../services/radar/radar_models.dart';
@@ -12,9 +14,10 @@ import '../../ui/widgets/report_location.dart';
 
 /// Map widget boundary owned by feature B.
 ///
-/// No third-party map SDK types leak outside this file. While VietMap tile keys
-/// are not yet configured, it renders an interactive vector canvas matching the
-/// design system palette and transparently shows [tileStatus].
+/// No third-party map SDK types leak outside this file. With [tileUrlTemplate]
+/// it draws VietMap tiles through flutter_map; without one it renders an
+/// interactive vector canvas matching the design system palette and shows
+/// [tileStatus] so nobody mistakes it for a real map.
 class StreetEyeMapView extends StatefulWidget {
   const StreetEyeMapView({
     super.key,
@@ -26,6 +29,7 @@ class StreetEyeMapView extends StatefulWidget {
     this.destination,
     this.onHazardTap,
     this.recenterToken = 0,
+    this.tileUrlTemplate,
   });
 
   final MapTileStatus tileStatus;
@@ -36,6 +40,9 @@ class StreetEyeMapView extends StatefulWidget {
   final GeoPoint? destination;
   final ValueChanged<HazardPoint>? onHazardTap;
   final int recenterToken;
+
+  /// `{z}/{x}/{y}` raster tile URL with the key filled in, or null for the vector canvas.
+  final String? tileUrlTemplate;
 
   @override
   State<StreetEyeMapView> createState() => _StreetEyeMapViewState();
@@ -60,6 +67,19 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
 
   @override
   Widget build(BuildContext context) {
+    final tiles = widget.tileUrlTemplate;
+    if (tiles != null) {
+      return _TileMap(
+        urlTemplate: tiles,
+        routePoints: widget.routePoints,
+        hazards: widget.hazards,
+        turnCue: widget.turnCue,
+        userPosition: widget.userPosition,
+        destination: widget.destination,
+        onHazardTap: widget.onHazardTap,
+        recenterToken: widget.recenterToken,
+      );
+    }
     return ColoredBox(
       color: AppColors.mapLand,
       child: LayoutBuilder(
@@ -175,12 +195,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
         child: Center(child: child),
       );
 
-  static ui.HazardType _hazardType(String apiType) => switch (apiType) {
-        'pothole' => ui.HazardType.pothole,
-        'flood' => ui.HazardType.flood,
-        'roadwork' => ui.HazardType.construction,
-        _ => ui.HazardType.unknown,
-      };
+  static ui.HazardType _hazardType(String apiType) => _hazardTypeFor(apiType);
 
   List<_HazardGroup> _clusterHazards(List<HazardPoint> hazards, _MapProjector projector) {
     final groups = <_HazardGroup>[];
@@ -393,6 +408,168 @@ class _TurnPin extends StatelessWidget {
         border: Border.all(color: AppColors.bgSurface, width: 2.5),
       ),
       child: const AppIcon(AppIcons.turnLeft, size: 16, color: AppColors.textOnColor),
+    );
+  }
+}
+
+ui.HazardType _hazardTypeFor(String apiType) => switch (apiType) {
+      'pothole' => ui.HazardType.pothole,
+      'flood' => ui.HazardType.flood,
+      'roadwork' => ui.HazardType.construction,
+      _ => ui.HazardType.unknown,
+    };
+
+/// VietMap raster tiles under the same overlays as the canvas: route, hazards, turn, destination, rider.
+class _TileMap extends StatefulWidget {
+  const _TileMap({
+    required this.urlTemplate,
+    required this.routePoints,
+    required this.hazards,
+    required this.turnCue,
+    required this.userPosition,
+    required this.destination,
+    required this.onHazardTap,
+    required this.recenterToken,
+  });
+
+  final String urlTemplate;
+  final List<GeoPoint> routePoints;
+  final List<HazardPoint> hazards;
+  final TurnCuePoint? turnCue;
+  final GeoPoint? userPosition;
+  final GeoPoint? destination;
+  final ValueChanged<HazardPoint>? onHazardTap;
+  final int recenterToken;
+
+  @override
+  State<_TileMap> createState() => _TileMapState();
+}
+
+class _TileMapState extends State<_TileMap> {
+  // Ho Chi Minh City centre, before there is a position or a route to show.
+  static const _city = LatLng(10.7769, 106.7009);
+  static const _fitPadding = EdgeInsets.fromLTRB(48, 160, 48, 220);
+
+  final MapController _controller = MapController();
+  bool _ready = false;
+  DateTime? _lastTileError;
+
+  static LatLng _ll(GeoPoint p) => LatLng(p.latitude, p.longitude);
+
+  List<LatLng> get _focus => [
+        for (final p in widget.routePoints) _ll(p),
+        if (widget.destination != null) _ll(widget.destination!),
+        if (widget.userPosition != null) _ll(widget.userPosition!),
+      ];
+
+  /// What the camera frames. GPS updates alone do not count, so the map does not jump on every fix.
+  Object _framing(_TileMap w) => (
+        w.routePoints.length,
+        w.routePoints.isEmpty ? null : w.routePoints.first,
+        w.routePoints.isEmpty ? null : w.routePoints.last,
+        w.destination,
+        w.userPosition != null,
+        w.recenterToken,
+      );
+
+  CameraFit? _fit() {
+    final points = _focus;
+    if (points.isEmpty) return null;
+    return CameraFit.coordinates(coordinates: points, padding: _fitPadding, maxZoom: 16.5);
+  }
+
+  @override
+  void didUpdateWidget(_TileMap old) {
+    super.didUpdateWidget(old);
+    if (!_ready || _framing(old) == _framing(widget)) return;
+    final fit = _fit();
+    if (fit != null) _controller.fitCamera(fit);
+  }
+
+  @override
+  void dispose() {
+    _controller.dispose();
+    super.dispose();
+  }
+
+  Marker _marker(GeoPoint at, Widget child) =>
+      Marker(point: _ll(at), width: 56, height: 56, child: Center(child: child));
+
+  @override
+  Widget build(BuildContext context) {
+    final error = _lastTileError;
+    final failing = error != null && DateTime.now().difference(error) < const Duration(seconds: 20);
+    final cue = widget.turnCue;
+    return Stack(
+      fit: StackFit.expand,
+      children: [
+        FlutterMap(
+          mapController: _controller,
+          options: MapOptions(
+            initialCenter: _city,
+            initialZoom: 13,
+            initialCameraFit: _fit(),
+            minZoom: 5,
+            maxZoom: 19,
+            backgroundColor: AppColors.mapLand,
+            interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
+            onMapReady: () => _ready = true,
+          ),
+          children: [
+            TileLayer(
+              urlTemplate: widget.urlTemplate,
+              userAgentPackageName: 'com.example.streeteye_test',
+              maxNativeZoom: 18,
+              errorTileCallback: (tile, error, stackTrace) {
+                if (!mounted) return;
+                setState(() => _lastTileError = DateTime.now());
+              },
+            ),
+            if (widget.routePoints.length >= 2)
+              PolylineLayer(polylines: [
+                Polyline(
+                  points: [for (final p in widget.routePoints) _ll(p)],
+                  strokeWidth: 7,
+                  color: AppColors.brandRoute,
+                  borderStrokeWidth: 2.5,
+                  borderColor: AppColors.bgSurface,
+                ),
+              ]),
+            MarkerLayer(markers: [
+              if (widget.destination != null) _marker(widget.destination!, const _DestinationPin()),
+              if (cue != null) _marker(GeoPoint(latitude: cue.lat, longitude: cue.lng), const _TurnPin()),
+              for (final h in widget.hazards)
+                _marker(
+                  GeoPoint(latitude: h.lat, longitude: h.lng),
+                  ui.HazardMarker(
+                    type: _hazardTypeFor(h.type),
+                    verified: h.alertEligible,
+                    onTap: widget.onHazardTap == null ? null : () => widget.onHazardTap!(h),
+                  ),
+                ),
+              if (widget.userPosition != null) _marker(widget.userPosition!, const UserLocationDot()),
+            ]),
+          ],
+        ),
+        Positioned(
+          left: AppSpace.s12,
+          bottom: AppSpace.s8,
+          child: IgnorePointer(
+            child: Container(
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
+              decoration: BoxDecoration(
+                color: AppColors.bgSurface.withValues(alpha: 0.92),
+                borderRadius: BorderRadius.circular(AppRadius.sm),
+                boxShadow: AppShadows.low,
+              ),
+              child: Text(
+                failing ? MapTileStatus.unavailable.labelVi : '© VietMap',
+                style: AppText.caption.copyWith(color: AppColors.textSecondary),
+              ),
+            ),
+          ),
+        ),
+      ],
     );
   }
 }

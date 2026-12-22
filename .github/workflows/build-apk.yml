@@ -8,6 +8,9 @@
 #   SUPABASE_PUBLISHABLE_KEY  sb_publishable_...
 # Optional secret ANDROID_DEBUG_KEYSTORE_BASE64 keeps one signature across builds,
 # so a new APK installs over the old one and keeps the app's local data.
+# Optional secret VIETMAP_TILE_KEY (VietMap's public tile key, not the server's "default" key)
+# turns on the map background; optional variable VIETMAP_TILE_URL overrides the tile URL,
+# with {z}/{x}/{y} and {apikey} placeholders.
 
 name: Build APK
 
@@ -78,8 +81,15 @@ jobs:
       - run: flutter test
 
       - name: Build APK
+        env:
+          VIETMAP_TILE_KEY: ${{ secrets.VIETMAP_TILE_KEY }}
+          VIETMAP_TILE_URL: ${{ vars.VIETMAP_TILE_URL }}
         run: |
-          flutter build apk --release \
+          # An empty --dart-define would replace the app's default tile URL with "", so pass it only when set.
+          extra=()
+          if [ -n "$VIETMAP_TILE_URL" ]; then extra+=(--dart-define=VIETMAP_TILE_URL="$VIETMAP_TILE_URL"); fi
+          flutter build apk --release "${extra[@]}" \
+            --dart-define=VIETMAP_TILE_KEY="$VIETMAP_TILE_KEY" \
             --build-number=${{ github.run_number }} \
             --dart-define=STREETEYE_API="$STREETEYE_API" \
             --dart-define=SUPABASE_URL="$SUPABASE_URL" \
@@ -103,6 +113,7 @@ jobs:
             echo "| SHA-256 | \`$sha\` |"
             echo "| Size | $(du -h "$apk" | cut -f1) |"
             echo "| Signing | ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' && 'fixed debug key' || 'new key each build' }} |"
+            echo "| Map background | ${{ secrets.VIETMAP_TILE_KEY != '' && 'VietMap tiles' || 'vector canvas (VIETMAP_TILE_KEY not set)' }} |"
           } >> "$GITHUB_STEP_SUMMARY"
 
       - uses: actions/upload-artifact@v7

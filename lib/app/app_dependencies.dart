@@ -5,6 +5,7 @@ import '../services/auth/session_store.dart';
 import '../services/auth/supabase_session_provider.dart';
 import '../services/contributions/contribution_repository.dart';
 import '../services/contributions/contribution_store.dart';
+import '../services/maps/map_models.dart';
 import '../services/maps/backend_map_service.dart';
 import '../services/maps/map_service.dart';
 import '../services/maps/sample_map_service.dart';
@@ -71,7 +72,12 @@ class AppDependencies {
     final location = LocationService();
     final audio = RadarAudioAdapter(AudioRadarService());
     final mapService = config.useBackendMaps
-        ? BackendMapService(baseUrl: config.apiBaseUrl, diagnostics: diagnostics)
+        ? BackendMapService(
+            baseUrl: config.apiBaseUrl,
+            diagnostics: diagnostics,
+            // Search and routing work without tiles; say so instead of claiming an online map.
+            tileStatus: config.tileUrlTemplate == null ? MapTileStatus.sampleFallback : MapTileStatus.ready,
+          )
         : SampleMapService();
 
     final trip = TripController(

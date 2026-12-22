@@ -1,7 +1,9 @@
+import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../app/app_dependencies.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/maps/map_models.dart';
+import '../../services/radar/location_service.dart';
 import '../../services/radar/radar_models.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_shadows.dart';
@@ -42,6 +44,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   AppDependencies get _deps => widget.dependencies;
   TripController get _trip => _deps.trip;
+
+  @override
+  void initState() {
+    super.initState();
+    // A2 has granted location by now: show where the rider is and plan routes from there.
+    unawaited(_trip.refreshLocation());
+  }
 
   Future<void> _openSearch() async {
     final destination = await Navigator.of(context).push<PlaceLocation>(
@@ -199,6 +208,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                 destination: destination,
                 onHazardTap: _openHazardDetail,
                 recenterToken: _recenterToken,
+                tileUrlTemplate: _deps.config.tileUrlTemplate,
               ),
               if (isIdle) _buildIdleOverlay(context),
               if (isPreview)
@@ -321,6 +331,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   ),
                 ),
               ],
+              if (_trip.locationIssue case final issue?
+                  when issue != LocationIssue.noFix && _trip.lastPosition == null) ...[
+                const SizedBox(height: AppSpace.s8),
+                AppBanner(
+                  type: AppBannerType.warning,
+                  message: issue == LocationIssue.servicesOff
+                      ? 'Định vị trên máy đang tắt. Bật lên để thấy vị trí và đi từ chỗ bạn đứng.'
+                      : 'App chưa có quyền vị trí. Cấp quyền để thấy vị trí của bạn.',
+                  action: 'Mở cài đặt',
+                  onAction: issue == LocationIssue.servicesOff
+                      ? _deps.location.openLocationSettings
+                      : _deps.permissions.openAppSettings,
+                ),
+              ],
               if (queued > 0) ...[
                 const SizedBox(height: AppSpace.s8),
                 AppBanner(
@@ -352,7 +376,10 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               MapIconButton(
                 icon: AppIcons.locate,
                 semanticLabel: 'Về trung tâm bản đồ',
-                onTap: () => setState(() => _recenterToken++),
+                onTap: () {
+                  setState(() => _recenterToken++);
+                  unawaited(_trip.refreshLocation());
+                },
               ),
             ],
           ),
