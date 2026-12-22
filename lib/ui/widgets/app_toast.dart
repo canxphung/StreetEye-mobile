@@ -10,6 +10,7 @@ import 'app_icon.dart';
 
 enum AppToastType {
   success(AppIcons.check, AppColors.statusResolved),
+  saved(AppIcons.clock, AppColors.brandPrimary),
   offline(AppIcons.wifiOff, AppColors.statusPending),
   error(AppIcons.alert, AppColors.statusActive),
   info(AppIcons.shieldCheck, AppColors.brandPrimary);

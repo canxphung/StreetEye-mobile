@@ -197,6 +197,7 @@ class _TripReviewScreenState extends State<TripReviewScreen> {
 
   String _bumpTitle(BumpCandidate bump) {
     final t = bump.observedAt.toLocal().toIso8601String().substring(11, 19);
+    if (bump.peakG <= 0) return '$t · Báo nhanh lưu tạm';
     return '$t · ${bump.peakG.toStringAsFixed(1)} g';
   }
 

@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../radar/radar_models.dart';
 import '../telemetry/diagnostics_log.dart';
 import 'route_snapshot.dart';
 
@@ -239,6 +240,58 @@ class StreetEyeApi {
     final decoded = jsonDecode(body) as Map<String, dynamic>;
     return ApiResult(
       data: decoded,
+      statusCode: response.statusCode,
+      requestId: requestId,
+      serverRevision: revision,
+      rawBody: body,
+    );
+  }
+
+  /// Reads open hazards inside a viewport bounding box (`GET /api/v1/hazards`).
+  ///
+  /// Public preview endpoint used on B2 before a trip starts; active navigation
+  /// uses atomic `route-snapshots` instead.
+  Future<ApiResult<List<HazardPoint>>> listHazards({
+    required String dataMode,
+    required double minLongitude,
+    required double minLatitude,
+    required double maxLongitude,
+    required double maxLatitude,
+    int limit = 100,
+  }) async {
+    final uri = _baseUrl.resolve('/api/v1/hazards').replace(queryParameters: {
+      'data_mode': dataMode,
+      'min_longitude': minLongitude.toString(),
+      'min_latitude': minLatitude.toString(),
+      'max_longitude': maxLongitude.toString(),
+      'max_latitude': maxLatitude.toString(),
+      'limit': limit.toString(),
+    });
+    final response = await _client.get(uri).timeout(timeout);
+    final requestId = response.headers['x-request-id'];
+    final revision = response.headers['x-streeteye-revision'];
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+    final errorCode = response.statusCode >= 400 ? _parseErrorCode(body) : null;
+    diagnostics?.record(DiagnosticEvent(
+      timestamp: DateTime.now().toUtc(),
+      method: 'GET',
+      path: '/api/v1/hazards',
+      statusCode: response.statusCode,
+      requestId: requestId,
+      serverRevision: revision,
+      errorCode: errorCode,
+    ));
+    if (response.statusCode != 200) {
+      throw ApiException(response.statusCode, requestId: requestId, errorCode: errorCode);
+    }
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final rawList = (decoded['hazards'] as List?) ?? const [];
+    final hazards = [
+      for (final item in rawList)
+        if (item is Map<String, dynamic>) HazardPoint.fromJson(item),
+    ];
+    return ApiResult(
+      data: hazards,
       statusCode: response.statusCode,
       requestId: requestId,
       serverRevision: revision,

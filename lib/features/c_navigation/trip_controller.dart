@@ -93,6 +93,12 @@ class TripController extends ChangeNotifier {
   /// Below this speed (about 7 km/h) GPS heading is too noisy to tell ahead from behind.
   static const trustHeadingSpeedMps = 2.0;
 
+  /// Rider counts as arrived (C20) when closer than this to the destination.
+  static const arrivalDistanceMeters = 30.0;
+
+  /// Window in which passing the final segment direction also counts as arrival (C20).
+  static const passedEndDistanceMeters = 60.0;
+
   TripController({
     required this._mapService,
     required this._routes,
@@ -140,6 +146,9 @@ class TripController extends ChangeNotifier {
   bool _gpsWeak = false;
   GpsMode _gpsMode = GpsMode.moving;
   bool _restoredOfferPending = false;
+  bool _arrived = false;
+  bool _seenOutsideArrivalZone = false;
+  DateTime? _arrivedAt;
   bool _disposed = false;
 
   TurnCuePoint? _approachingCue;
@@ -191,6 +200,8 @@ class TripController extends ChangeNotifier {
   GpsMode get gpsMode => _gpsMode;
   bool get audioMuted => _audio.muted;
   bool get restoredOfferPending => _restoredOfferPending && _routes.route != null && _phase == TripPhase.idle;
+  bool get arrived => _arrived && _phase == TripPhase.active;
+  DateTime? get arrivedAt => _arrivedAt;
   TripSummary? get lastSummary => _lastSummary;
 
   TurnCuePoint? get approachingCue => _approachingCue;
@@ -345,6 +356,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
     _previewRoute = null;
     _previewSnapshot = null;
     _previewRouteError = null;
@@ -368,6 +382,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
     _changed();
     await _routes.startRoute(route.toRouteRequest(), tripId: _activeTripId);
   }
@@ -401,6 +418,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
     _restoredOfferPending = false;
     _lastSummary = null;
     _phase = TripPhase.active;
@@ -432,7 +452,7 @@ class TripController extends ChangeNotifier {
       destinationName: _activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
       routeSource: _activeRoute?.source ?? _mapService.source,
       startedAt: _tripStartedAt ?? _now().toUtc(),
-      endedAt: _now().toUtc(),
+      endedAt: _arrivedAt ?? _now().toUtc(),
       distanceMeters: _activeRoute?.distanceMeters ?? _routes.route?.lengthMeters ?? 0,
     );
 
@@ -445,6 +465,9 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
     _activeRoute = null;
     _activeTripId = null;
     _tripStartedAt = null;
@@ -482,12 +505,18 @@ class TripController extends ChangeNotifier {
   void _onPosition(Position pos) {
     _lastPosition = pos;
     _locationIssue = null;
-    if (_phase != TripPhase.active) {
+    if (_phase != TripPhase.active || _arrived) {
       _changed();
       return;
     }
 
     _bumps.addFix(pos);
+
+    final activeRoute = _activeRoute;
+    if (activeRoute != null && _shouldMarkArrived(pos, activeRoute)) {
+      _markArrived();
+      return;
+    }
 
     final engine = _engine;
     final hazards = _routes.hazards;
@@ -541,6 +570,52 @@ class TripController extends ChangeNotifier {
       }
     }
 
+    _changed();
+  }
+
+  bool _shouldMarkArrived(Position pos, PlannedRoute route) {
+    final dest = route.destination.point;
+    final distToDest = GeofenceEngine.haversineMeters(
+      pos.latitude,
+      pos.longitude,
+      dest.latitude,
+      dest.longitude,
+    );
+    if (distToDest > arrivalDistanceMeters) {
+      _seenOutsideArrivalZone = true;
+    }
+    final canArrive = _seenOutsideArrivalZone || route.distanceMeters >= passedEndDistanceMeters;
+    if (!canArrive) return false;
+    if (distToDest < arrivalDistanceMeters) return true;
+    if (distToDest < passedEndDistanceMeters &&
+        route.points.length >= 2 &&
+        pos.speed >= trustHeadingSpeedMps) {
+      final prev = route.points[route.points.length - 2];
+      final legBearing = GeofenceEngine.bearingDegrees(
+        prev.latitude,
+        prev.longitude,
+        dest.latitude,
+        dest.longitude,
+      );
+      final toDestBearing = GeofenceEngine.bearingDegrees(
+        pos.latitude,
+        pos.longitude,
+        dest.latitude,
+        dest.longitude,
+      );
+      return GeofenceEngine.angularDifference(legBearing, toDestBearing) > 90;
+    }
+    return false;
+  }
+
+  void _markArrived() {
+    _arrived = true;
+    _arrivedAt = _now().toUtc();
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _audio.enqueue('Bạn đã đến nơi.');
+    unawaited(_location.stop());
     _changed();
   }
 

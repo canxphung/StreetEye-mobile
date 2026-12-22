@@ -15,6 +15,7 @@ import 'package:streeteye_test/services/maps/sample_map_service.dart';
 import 'package:streeteye_test/services/offline/offline_route_repository.dart';
 import 'package:streeteye_test/services/offline/route_cache_store.dart';
 import 'package:streeteye_test/services/offline/streeteye_api.dart';
+import 'package:streeteye_test/services/prefs/app_prefs_store.dart';
 import 'package:streeteye_test/services/radar/location_service.dart';
 import 'package:streeteye_test/services/radar/permissions_service.dart';
 import 'package:streeteye_test/services/radar/radar_models.dart';
@@ -68,7 +69,7 @@ class _SilentAudio implements TripAudio {
 }
 
 void main() {
-  testWidgets('Full 8-screen M1 happy path: A2 -> B2 -> C1 -> C2 -> C19 -> C3 -> E1 -> B2',
+  testWidgets('Full M1 happy path: A1 -> A2 -> B2 -> C1 -> C2 -> C19 -> C3 -> E1 -> B2',
       (tester) async {
     final gps = StreamController<Position>.broadcast();
     addTearDown(gps.close);
@@ -111,7 +112,10 @@ void main() {
       ),
     );
     final bumps = BumpRecorder(openSensor: () => const Stream.empty(), onBump: contributions.recordBump);
-    final location = LocationService(openStream: (_) => gps.stream);
+    final location = LocationService(
+      openStream: (_) => gps.stream,
+      locate: () async => null,
+    );
     final audio = _SilentAudio();
     final trip = TripController(
       mapService: mapService,
@@ -128,7 +132,12 @@ void main() {
       adminApi: StreetEyeApi(
         baseUrl: 'https://api.test',
         diagnostics: diagnostics,
-        client: MockClient((_) async => http.Response('{}', 404)),
+        client: MockClient((req) async {
+          if (req.url.path == '/api/v1/hazards') {
+            return http.Response(jsonEncode({'hazards': []}), 200);
+          }
+          return http.Response('{}', 404);
+        }),
       ),
       mapService: mapService,
       routes: routes,
@@ -137,12 +146,19 @@ void main() {
       location: location,
       audio: audio,
       trip: trip,
+      prefs: AppPrefsStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
     );
     addTearDown(deps.dispose);
 
     // Pre-open SQLite-backed bootstrap in runAsync so sqflite_common_ffi runs on the real event loop.
     await tester.runAsync(() => deps.bootstrap());
     await tester.pumpWidget(StreetEyeApp(dependencies: deps, ownsDependencies: false));
+    await tester.pumpAndSettle();
+
+    // A1 first-launch welcome screen
+    expect(find.text('Bắt đầu'), findsOneWidget);
+    await tester.tap(find.text('Bắt đầu'));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
     await tester.pumpAndSettle();
 
     // A2 denied path (K01)
@@ -155,10 +171,10 @@ void main() {
     perms.grantOnRequest = AppPermissionStatus.granted;
     await tester.tap(find.text('Cho phép vị trí khi dùng app'));
     await tester.pumpAndSettle();
-    expect(find.text('Bạn muốn đi đâu?'), findsOneWidget);
+    expect(find.text('Tìm điểm đến…'), findsOneWidget);
 
     // B2 -> C1 (test empty validation + choose ĐHQG)
-    await tester.tap(find.text('Bạn muốn đi đâu?'));
+    await tester.tap(find.text('Tìm điểm đến…'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Tìm kiếm'));
     await tester.pumpAndSettle();
@@ -195,6 +211,6 @@ void main() {
     expect(find.text('Xem lại chuyến đi'), findsOneWidget);
     await tester.tap(find.text('Xong · về bản đồ'));
     await tester.pumpAndSettle();
-    expect(find.text('Bạn muốn đi đâu?'), findsOneWidget);
+    expect(find.text('Tìm điểm đến…'), findsOneWidget);
   });
 }

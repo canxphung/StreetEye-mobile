@@ -30,6 +30,7 @@ class StreetEyeMapView extends StatefulWidget {
     this.onHazardTap,
     this.recenterToken = 0,
     this.tileUrlTemplate,
+    this.attributionBottomOffset = AppSpace.s8,
   });
 
   final MapTileStatus tileStatus;
@@ -43,6 +44,9 @@ class StreetEyeMapView extends StatefulWidget {
 
   /// `{z}/{x}/{y}` raster tile URL with the key filled in, or null for the vector canvas.
   final String? tileUrlTemplate;
+
+  /// Vertical offset from the bottom edge so overlays never cover the attribution badge.
+  final double attributionBottomOffset;
 
   @override
   State<StreetEyeMapView> createState() => _StreetEyeMapViewState();
@@ -78,6 +82,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
         destination: widget.destination,
         onHazardTap: widget.onHazardTap,
         recenterToken: widget.recenterToken,
+        attributionBottomOffset: widget.attributionBottomOffset,
       );
     }
     return ColoredBox(
@@ -164,7 +169,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
               ),
               Positioned(
                 left: AppSpace.s12,
-                bottom: AppSpace.s8,
+                bottom: widget.attributionBottomOffset,
                 child: IgnorePointer(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -430,6 +435,7 @@ class _TileMap extends StatefulWidget {
     required this.destination,
     required this.onHazardTap,
     required this.recenterToken,
+    required this.attributionBottomOffset,
   });
 
   final String urlTemplate;
@@ -440,6 +446,7 @@ class _TileMap extends StatefulWidget {
   final GeoPoint? destination;
   final ValueChanged<HazardPoint>? onHazardTap;
   final int recenterToken;
+  final double attributionBottomOffset;
 
   @override
   State<_TileMap> createState() => _TileMapState();
@@ -553,7 +560,7 @@ class _TileMapState extends State<_TileMap> {
         ),
         Positioned(
           left: AppSpace.s12,
-          bottom: AppSpace.s8,
+          bottom: widget.attributionBottomOffset,
           child: IgnorePointer(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),

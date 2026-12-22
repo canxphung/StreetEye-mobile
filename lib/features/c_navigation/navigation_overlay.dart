@@ -11,6 +11,7 @@ import '../../ui/widgets/report_fab.dart';
 import '../../ui/widgets/trip_panel.dart';
 import '../../ui/widgets/trip_status.dart';
 import '../../ui/widgets/turn_banner.dart';
+import 'arrival_overlay.dart';
 import 'trip_controller.dart';
 
 /// The turn banner's arrow for [direction]; "straight on" uses the navigation arrow.
@@ -30,6 +31,7 @@ class NavigationOverlay extends StatelessWidget {
     required this.contributions,
     required this.onReport,
     required this.onEndTrip,
+    this.onGoHomeFromArrival,
   });
 
   final TripController trip;
@@ -37,9 +39,30 @@ class NavigationOverlay extends StatelessWidget {
   final ContributionRepository contributions;
   final VoidCallback onReport;
   final VoidCallback onEndTrip;
+  final VoidCallback? onGoHomeFromArrival;
 
   @override
   Widget build(BuildContext context) {
+    if (trip.arrived) {
+      final startedAt = trip.tripStartedAt ?? DateTime.now();
+      final endedAt = trip.arrivedAt ?? DateTime.now();
+      final bumpCount = contributions.pendingBumpsForTrip(trip.activeTripId).length;
+      final reportCount = contributions.items
+          .where((i) => !i.isVerification && !i.createdAt.isBefore(startedAt))
+          .length;
+      return ArrivalOverlay(
+        destinationName: trip.activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
+        startedAt: startedAt,
+        endedAt: endedAt,
+        distanceMeters: trip.activeRoute?.distanceMeters ?? routes.route?.lengthMeters ?? 0,
+        bumpCount: bumpCount,
+        quickReportCount: reportCount,
+        ending: trip.phase == TripPhase.ending,
+        onReview: onEndTrip,
+        onGoHome: onGoHomeFromArrival ?? onEndTrip,
+      );
+    }
+
     final banner = _buildTopBanner();
     final notice = _buildSingleNotice();
     final route = trip.activeRoute;
@@ -145,10 +168,9 @@ class NavigationOverlay extends StatelessWidget {
       );
     }
     if (routeStatus == RouteDataStatus.offline) {
-      final mins = routes.remaining?.inMinutes ?? 0;
       return AppBanner(
         type: AppBannerType.offline,
-        message: 'Ngoại tuyến · dùng dữ liệu đã lưu, còn $mins phút (C9).',
+        message: 'Mất mạng · vẫn cảnh báo bằng dữ liệu đã tải',
         action: 'Thử lại',
         onAction: routes.refresh,
       );
