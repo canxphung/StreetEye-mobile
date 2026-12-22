@@ -59,3 +59,6 @@ app.*.map.json
 *.keystore
 android/key.properties
 android/local.properties
+
+# Local build settings for --dart-define-from-file (copy dart_defines.example.json)
+dart_defines.local.json

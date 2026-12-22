@@ -153,6 +153,34 @@ class TripController extends ChangeNotifier {
   String? get activeTripId => _activeTripId;
   DateTime? get tripStartedAt => _tripStartedAt;
   Position? get lastPosition => _lastPosition;
+
+  LocationIssue? _locationIssue;
+  Future<void>? _locating;
+
+  /// Why there is no position outside a trip, or null when there is one or none was asked for.
+  LocationIssue? get locationIssue => _locationIssue;
+
+  /// Asks once for the rider's position, for B2's location dot and the route origin.
+  /// The continuous GPS stream (with its foreground service) still starts only with a trip.
+  /// Concurrent calls share one request.
+  Future<void> refreshLocation() => _locating ??= _locateOnce().whenComplete(() => _locating = null);
+
+  Future<void> _locateOnce() async {
+    try {
+      final pos = await _location.currentPosition();
+      if (_disposed) return;
+      // During a trip the stream is the source of truth; a late one-off fix must not move the rider back.
+      if (pos != null && _phase != TripPhase.active && _phase != TripPhase.ending) _lastPosition = pos;
+      _locationIssue = pos == null && _lastPosition == null ? LocationIssue.noFix : null;
+    } on LocationServiceDisabledException {
+      _locationIssue = LocationIssue.servicesOff;
+    } on PermissionDeniedException {
+      _locationIssue = LocationIssue.permissionDenied;
+    } catch (_) {
+      _locationIssue = _lastPosition == null ? LocationIssue.noFix : null;
+    }
+    _changed();
+  }
   bool get gpsWeak => _gpsWeak;
   GpsMode get gpsMode => _gpsMode;
   bool get audioMuted => _audio.muted;
@@ -247,7 +275,8 @@ class TripController extends ChangeNotifier {
     _previewSnapshotError = null;
     _changed();
 
-    final origin = _defaultOriginFor(destination);
+    final origin = await _originFor(destination);
+    if (seq != _previewSeq) return;
     PlannedRoute planned;
     try {
       planned = await _mapService.planRoute(
@@ -428,13 +457,15 @@ class TripController extends ChangeNotifier {
     }
   }
 
-  GeoPoint _defaultOriginFor(PlaceLocation destination) {
+  /// Demo destinations keep their fixed demo origin; real places start where the rider is.
+  Future<GeoPoint> _originFor(PlaceLocation destination) async {
     if (destination.refId == SampleMapService.dhqgDestination.refId) {
       return SampleMapService.dhqgOrigin;
     }
     if (destination.refId == SampleMapService.q10Destination.refId) {
       return SampleMapService.q10Origin;
     }
+    if (_lastPosition == null) await refreshLocation();
     final pos = _lastPosition;
     if (pos != null) {
       return GeoPoint(latitude: pos.latitude, longitude: pos.longitude);
@@ -444,6 +475,7 @@ class TripController extends ChangeNotifier {
 
   void _onPosition(Position pos) {
     _lastPosition = pos;
+    _locationIssue = null;
     if (_phase != TripPhase.active) {
       _changed();
       return;

@@ -1,0 +1,7 @@
+{
+  "STREETEYE_API": "https://<backend>.onrender.com",
+  "SUPABASE_URL": "https://<project-ref>.supabase.co",
+  "SUPABASE_PUBLISHABLE_KEY": "sb_publishable_...",
+  "STREETEYE_USE_BACKEND_MAPS": "true",
+  "VIETMAP_TILE_KEY": "<public VietMap tile key, not the server's default key>"
+}

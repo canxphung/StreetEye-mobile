@@ -18,12 +18,50 @@ enum GpsMode {
   final Duration weakAfter;
 }
 
+/// Why the app has no position outside a trip.
+enum LocationIssue {
+  /// The phone's Location switch is off.
+  servicesOff,
+
+  /// Location permission was taken away after A2.
+  permissionDenied,
+
+  /// No fix yet, for example indoors or right after boot.
+  noFix,
+}
+
 class LocationService {
-  LocationService({Stream<Position> Function(LocationSettings settings)? openStream})
-      : _openStream = openStream ??
-            ((settings) => Geolocator.getPositionStream(locationSettings: settings));
+  LocationService({
+    Stream<Position> Function(LocationSettings settings)? openStream,
+    Future<Position?> Function()? locate,
+  })  : _openStream = openStream ??
+            ((settings) => Geolocator.getPositionStream(locationSettings: settings)),
+        _locate = locate ?? _deviceLocate;
 
   final Stream<Position> Function(LocationSettings settings) _openStream;
+  final Future<Position?> Function() _locate;
+
+  /// One position for the map and the route origin before a trip starts.
+  ///
+  /// Unlike [start], this runs no foreground service and shows no tracking
+  /// notification: outside a trip the app only needs to know where the rider is.
+  /// Throws [LocationServiceDisabledException] or [PermissionDeniedException].
+  Future<Position?> currentPosition() => _locate();
+
+  /// Opens the phone's Location settings, for when [LocationIssue.servicesOff].
+  Future<bool> openLocationSettings() => Geolocator.openLocationSettings();
+
+  static Future<Position?> _deviceLocate() async {
+    if (!await Geolocator.isLocationServiceEnabled()) throw const LocationServiceDisabledException();
+    try {
+      return await Geolocator.getCurrentPosition(
+        locationSettings: const LocationSettings(accuracy: LocationAccuracy.high, timeLimit: Duration(seconds: 12)),
+      );
+    } on TimeoutException {
+      // Indoors a fresh fix can take long; an older one still places the map and the route.
+      return Geolocator.getLastKnownPosition();
+    }
+  }
   final GpsThrottlePolicy _policy = GpsThrottlePolicy();
 
   StreamSubscription<Position>? _sub;

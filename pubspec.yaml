@@ -44,6 +44,8 @@ dependencies:
   cupertino_icons: ^1.0.8
   sensors_plus: ^7.1.1
   flutter_svg: ^2.6.0
+  flutter_map: ^8.4.0
+  latlong2: ^0.10.1
 
 dev_dependencies:
   flutter_test:
