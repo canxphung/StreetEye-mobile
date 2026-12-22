@@ -298,6 +298,67 @@ void main() {
     expect(await store.load(), isNull);
   });
 
+  test('A hazard alert clears once the rider has passed the point, not 120 m later', () async {
+    final routes = OfflineRouteRepository(
+      store: RouteCacheStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      now: () => serverStart,
+      api: StreetEyeApi(
+        baseUrl: 'https://api.test',
+        client: MockClient((req) async {
+          final rev = (jsonDecode(req.body) as Map)['route_revision'] as String;
+          return http.Response.bytes(utf8.encode(jsonEncode(snapshotJson(revision: rev, generatedAt: serverStart))), 200);
+        }),
+      ),
+    );
+    final gps = StreamController<Position>.broadcast();
+    addTearDown(gps.close);
+    final bumps = BumpRecorder(openSensor: () => const Stream.empty(), onBump: (_) async {});
+    final trip = TripController(
+      mapService: SampleMapService(),
+      routes: routes,
+      location: LocationService(openStream: (_) => gps.stream),
+      bumps: bumps,
+      audio: _FakeAudio(),
+      now: () => serverStart,
+    );
+    addTearDown(() {
+      trip.dispose();
+      routes.dispose();
+      bumps.dispose();
+    });
+    // Riding east along 10.880; the fixture's h1 pothole sits at 106.799.
+    Future<void> ride(double lng, {double speed = 7}) async {
+      gps.add(Position(
+        longitude: lng,
+        latitude: 10.880,
+        timestamp: serverStart,
+        accuracy: 5,
+        altitude: 0,
+        altitudeAccuracy: 0,
+        heading: 90,
+        headingAccuracy: 5,
+        speed: speed,
+        speedAccuracy: 0,
+      ));
+      await Future<void>.delayed(Duration.zero);
+    }
+
+    await trip.previewDestination(SampleMapService.dhqgDestination);
+    await trip.startTrip();
+    await _until(() => routes.status == RouteDataStatus.fresh && !routes.isRefreshing);
+
+    await ride(106.7985); // 55 m before
+    expect(trip.activeHazardAlert?.id, 'h1');
+    await ride(106.79905); // 5 m past: still on top of it
+    expect(trip.activeHazardAlert?.id, 'h1');
+    await ride(106.7992, speed: 0); // 22 m past but stopped: heading is not trusted
+    expect(trip.activeHazardAlert?.id, 'h1');
+    await ride(106.7992); // 22 m past and moving away
+    expect(trip.activeHazardAlert, isNull);
+    await ride(106.7993); // no second alert for the same pothole
+    expect(trip.activeHazardAlert, isNull);
+  });
+
   TripController locatingTrip(Future<Position?> Function() locate) {
     final routes = OfflineRouteRepository(
       store: RouteCacheStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
