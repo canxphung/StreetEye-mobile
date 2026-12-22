@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
+import '../../services/maps/map_models.dart';
 import '../../services/offline/offline_route_repository.dart';
 import '../../services/radar/location_service.dart';
 import '../../ui/theme/app_spacing.dart';
@@ -11,6 +12,14 @@ import '../../ui/widgets/trip_panel.dart';
 import '../../ui/widgets/trip_status.dart';
 import '../../ui/widgets/turn_banner.dart';
 import 'trip_controller.dart';
+
+/// The turn banner's arrow for [direction]; "straight on" uses the navigation arrow.
+AppIcons turnIconFor(TurnDirection direction) => switch (direction) {
+      TurnDirection.left => AppIcons.turnLeft,
+      TurnDirection.right => AppIcons.turnRight,
+      TurnDirection.straight => AppIcons.navigation,
+      TurnDirection.arrive => AppIcons.flag,
+    };
 
 /// C3: Active navigation overlay mounted above the shared [StreetEyeMapView].
 class NavigationOverlay extends StatelessWidget {
@@ -98,8 +107,9 @@ class NavigationOverlay extends StatelessWidget {
     final cue = trip.approachingCue;
     if (cue != null) {
       final dist = trip.distanceTo(cue.lat, cue.lng)?.round() ?? 0;
+      final turn = trip.activeRoute?.maneuvers.where((m) => m.maneuverId == cue.maneuverId).firstOrNull;
       return TurnBanner(
-        icon: AppIcons.turnLeft,
+        icon: turnIconFor(turn?.direction ?? TurnDirection.straight),
         distance: '$dist m',
         instruction: cue.instructionVi.isNotEmpty ? cue.instructionVi : cue.landmarkNameVi,
         noPhotoNote: true,
@@ -110,7 +120,7 @@ class NavigationOverlay extends StatelessWidget {
     if (maneuver != null) {
       final dist = trip.distanceTo(maneuver.location.latitude, maneuver.location.longitude)?.round();
       return TurnBanner(
-        icon: AppIcons.turnLeft,
+        icon: turnIconFor(maneuver.direction),
         distance: dist != null ? '$dist m' : 'Đi tiếp',
         instruction: maneuver.instructionVi,
         noPhotoNote: true,

@@ -88,6 +88,9 @@ class PlaceLocation {
   final String? regionHint;
 }
 
+/// Which way the rider goes at a maneuver; picks the arrow on the C3 turn banner.
+enum TurnDirection { left, right, straight, arrive }
+
 /// Provider turn maneuver aligned with the backend `Maneuver` schema plus text fallback.
 class RouteManeuver {
   const RouteManeuver({
@@ -98,6 +101,7 @@ class RouteManeuver {
     this.exitBearing,
     this.distanceMeters,
     this.streetName,
+    this.sign,
   });
 
   final String maneuverId;
@@ -107,6 +111,32 @@ class RouteManeuver {
   final double? exitBearing;
   final double? distanceMeters;
   final String? streetName;
+
+  /// Route v4 (GraphHopper) turn sign: negative turns left, positive right, 0 continues,
+  /// 4 finishes, 5 reaches a via point, ±6 is a roundabout, -98 an unknown U-turn.
+  final int? sign;
+
+  /// Turns within this many degrees either way read as going straight on.
+  static const double straightToleranceDeg = 25;
+
+  TurnDirection get direction {
+    switch (sign) {
+      case 4 || 5:
+        return TurnDirection.arrive;
+      case 0:
+        return TurnDirection.straight;
+      case -8 || -7 || -3 || -2 || -1:
+        return TurnDirection.left;
+      case 1 || 2 || 3 || 7 || 8:
+        return TurnDirection.right;
+    }
+    // No sign, a roundabout or an unknown U-turn: read the turn from the geometry.
+    final approach = approachBearing, exit = exitBearing;
+    if (approach == null || exit == null) return TurnDirection.straight;
+    final delta = ((exit - approach) % 360 + 540) % 360 - 180;
+    if (delta.abs() <= straightToleranceDeg) return TurnDirection.straight;
+    return delta < 0 ? TurnDirection.left : TurnDirection.right;
+  }
 
   Map<String, dynamic> toApiJson() => {
         'maneuver_id': maneuverId,

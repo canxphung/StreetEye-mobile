@@ -130,4 +130,60 @@ void main() {
     );
     expect(() => tooLong.validateLimits(cfg.limits), throwsFormatException);
   });
+
+  test('Keeps the Route v4 turn sign so the banner arrow matches the instruction', () {
+    // East, then north (a left turn), then east again (a right turn).
+    final route = RouteConverter.fromRouteV4Json(
+      {
+        'paths': [
+          {
+            'points': {
+              'coordinates': [
+                [106.798, 10.880],
+                [106.800, 10.880],
+                [106.800, 10.882],
+                [106.802, 10.882],
+              ],
+            },
+            'instructions': [
+              {'interval': [0, 1], 'text': 'Tiếp tục', 'sign': 0},
+              {'interval': [1, 2], 'text': 'Rẽ trái', 'sign': -2},
+              {'interval': [2, 3], 'text': 'Rẽ phải', 'sign': 2},
+              {'interval': [3, 3], 'text': 'Đến nơi', 'sign': 4},
+            ],
+          },
+        ],
+      },
+      routeRevision: 'live-signs',
+      destination: SampleMapService.dhqgDestination,
+      dataMode: 'demo',
+    );
+
+    expect([for (final m in route.maneuvers) m.sign], [0, -2, 2, 4]);
+    expect([for (final m in route.maneuvers) m.direction],
+        [TurnDirection.straight, TurnDirection.left, TurnDirection.right, TurnDirection.arrive]);
+    // The snapshot request keeps the API fields only.
+    expect(route.toRouteRequest().maneuvers[1].containsKey('sign'), isFalse);
+  });
+
+  test('Without a sign the turn direction comes from the bearings', () {
+    RouteManeuver turn(double? approach, double? exit, {int? sign}) => RouteManeuver(
+          maneuverId: 'm',
+          location: const GeoPoint(latitude: 10.88, longitude: 106.8),
+          instructionVi: '',
+          approachBearing: approach,
+          exitBearing: exit,
+          sign: sign,
+        );
+
+    expect(turn(90, 0).direction, TurnDirection.left);
+    expect(turn(90, 180).direction, TurnDirection.right);
+    expect(turn(350, 10).direction, TurnDirection.straight, reason: 'crossing north is a 20° bend');
+    expect(turn(10, 300).direction, TurnDirection.left, reason: 'wraps across 0°');
+    expect(turn(300, 10).direction, TurnDirection.right, reason: 'wraps across 0°');
+    expect(turn(null, 0).direction, TurnDirection.straight);
+    // Roundabouts and unknown U-turns carry no side, so the geometry decides.
+    expect(turn(0, 270, sign: 6).direction, TurnDirection.left);
+    expect(turn(0, 90, sign: -98).direction, TurnDirection.right);
+  });
 }
