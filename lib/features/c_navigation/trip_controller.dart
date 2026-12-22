@@ -87,6 +87,12 @@ class RadarAudioAdapter implements TripAudio {
 /// - Ending a trip guards against double-taps, stops GPS/audio, awaits all bump
 ///   saves, and clears the route cache before returning the summary for E1.
 class TripController extends ChangeNotifier {
+  /// A hazard alert clears once the point is this far behind the rider.
+  static const passedHazardMeters = 10.0;
+
+  /// Below this speed (about 7 km/h) GPS heading is too noisy to tell ahead from behind.
+  static const trustHeadingSpeedMps = 2.0;
+
   TripController({
     required this._mapService,
     required this._routes,
@@ -517,7 +523,16 @@ class TripController extends ChangeNotifier {
       if (active != null) {
         final stillLive = hazards.any((h) => h.id == active.id);
         final dist = GeofenceEngine.haversineMeters(pos.latitude, pos.longitude, active.lat, active.lng);
-        if (!stillLive || dist > 120) {
+        // Behind the rider: the banner would count up and hide the next turn. GPS heading is
+        // only trusted while moving, and right on top of the point its bearing is noise.
+        final behind = dist > passedHazardMeters &&
+            pos.speed >= trustHeadingSpeedMps &&
+            GeofenceEngine.angularDifference(
+                  pos.heading,
+                  GeofenceEngine.bearingDegrees(pos.latitude, pos.longitude, active.lat, active.lng),
+                ) >
+                90;
+        if (!stillLive || dist > 120 || behind) {
           _activeHazardAlert = null;
           _activeHazardDistanceM = null;
         } else {

@@ -64,6 +64,7 @@ abstract final class RouteConverter {
           exitBearing: exit,
           distanceMeters: (raw['distance'] as num?)?.toDouble(),
           streetName: street != null && street.isNotEmpty ? street : null,
+          sign: (raw['sign'] as num?)?.toInt(),
           instructionVi: (text != null && text.isNotEmpty)
               ? text
               : (street != null && street.isNotEmpty ? 'Đi theo $street' : 'Tiếp tục đi thẳng'),
