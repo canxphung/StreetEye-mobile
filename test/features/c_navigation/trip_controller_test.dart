@@ -60,6 +60,15 @@ class _ControllableMapService implements MapService {
   void dispose() {}
 }
 
+/// Polls real time until [done] holds, for work started with `unawaited` that a test cannot await.
+Future<void> _until(bool Function() done, {Duration timeout = const Duration(seconds: 5)}) async {
+  final deadline = DateTime.now().add(timeout);
+  while (!done()) {
+    if (DateTime.now().isAfter(deadline)) fail('Timed out after $timeout');
+    await Future<void>.delayed(const Duration(milliseconds: 5));
+  }
+}
+
 void main() {
   TestWidgetsFlutterBinding.ensureInitialized();
 
@@ -229,8 +238,10 @@ void main() {
     expect(trip.phase, TripPhase.active);
     expect(bumps.recording, isTrue);
 
-    // Wait for snapshot to load, then feed GPS fix approaching hazard h1.
-    await Future<void>.delayed(const Duration(milliseconds: 20));
+    // Wait until the snapshot is loaded and written to SQLite, then feed a GPS fix approaching h1.
+    // A fixed delay is not enough on slower CI disks: if the first save is still running,
+    // refresh() below returns at once without notifying, so the expiry is never announced.
+    await _until(() => routes.status == RouteDataStatus.fresh && !routes.isRefreshing);
     gps.add(Position(
       longitude: 106.7985,
       latitude: 10.880,
