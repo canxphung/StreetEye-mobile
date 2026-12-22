@@ -156,6 +156,9 @@ class AppDependencies {
       _loadPrefs(),
       _loadInitialPermission(),
     ]);
+    trip.setAudioMuted(!prefs.voiceEnabled);
+    trip.setAlertDistanceMeters(prefs.alertDistanceMeters.toDouble());
+    trip.setAutoBumpDetect(prefs.autoBumpDetect);
     startupReady.value = true;
 
     unawaited(_loadClientConfig());

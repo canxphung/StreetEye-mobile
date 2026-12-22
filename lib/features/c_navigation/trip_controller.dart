@@ -166,6 +166,8 @@ class TripController extends ChangeNotifier {
   DateTime? _lastRerouteAt;
   int _rerouteCount = 0;
   int _routeEpoch = 0;
+  double _alertDistanceMeters = 100.0;
+  bool _autoBumpDetect = true;
   bool _disposed = false;
 
   TurnCuePoint? _approachingCue;
@@ -219,6 +221,8 @@ class TripController extends ChangeNotifier {
   bool get gpsWeak => _gpsWeak;
   GpsMode get gpsMode => _gpsMode;
   bool get audioMuted => _audio.muted;
+  double get alertDistanceMeters => _alertDistanceMeters;
+  bool get autoBumpDetect => _autoBumpDetect;
   bool get restoredOfferPending => _restoredOfferPending && _routes.route != null && _phase == TripPhase.idle;
   bool get arrived => _arrived && _phase == TripPhase.active;
   DateTime? get arrivedAt => _arrivedAt;
@@ -306,7 +310,25 @@ class TripController extends ChangeNotifier {
   }
 
   void toggleMute() {
-    _audio.muted = !_audio.muted;
+    setAudioMuted(!_audio.muted);
+  }
+
+  void setAudioMuted(bool muted) {
+    if (_audio.muted == muted) return;
+    _audio.muted = muted;
+    _changed();
+  }
+
+  void setAlertDistanceMeters(double meters) {
+    final clamped = meters.clamp(50.0, 200.0);
+    if (_alertDistanceMeters == clamped) return;
+    _alertDistanceMeters = clamped;
+    _changed();
+  }
+
+  void setAutoBumpDetect(bool enabled) {
+    if (_autoBumpDetect == enabled) return;
+    _autoBumpDetect = enabled;
     _changed();
   }
 
@@ -405,7 +427,7 @@ class TripController extends ChangeNotifier {
     _phase = TripPhase.active;
     _changed();
 
-    _bumps.startTrip(tripId: tripId);
+    if (_autoBumpDetect) _bumps.startTrip(tripId: tripId);
     unawaited(_audio.init());
     unawaited(_routes.startRoute(route.toRouteRequest(), tripId: tripId));
     await _location.start();
@@ -477,7 +499,7 @@ class TripController extends ChangeNotifier {
     _phase = TripPhase.active;
     _changed();
 
-    _bumps.startTrip(tripId: tripId);
+    if (_autoBumpDetect) _bumps.startTrip(tripId: tripId);
     unawaited(_audio.init());
     unawaited(_routes.refresh());
     await _location.start();
@@ -600,6 +622,7 @@ class TripController extends ChangeNotifier {
             _approachingCue = null;
           }
         },
+        alertDistanceMeters: _alertDistanceMeters,
       );
 
       for (final h in alerts) {
@@ -623,7 +646,7 @@ class TripController extends ChangeNotifier {
                   GeofenceEngine.bearingDegrees(pos.latitude, pos.longitude, active.lat, active.lng),
                 ) >
                 90;
-        if (!stillLive || dist > 120 || behind) {
+        if (!stillLive || dist > _alertDistanceMeters + 20 || behind) {
           if (behind && stillLive && !_promptedHazardIds.contains(active.id)) {
             _pendingPostPassHazard = active;
           }

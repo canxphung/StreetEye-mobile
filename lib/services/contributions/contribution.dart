@@ -92,6 +92,58 @@ class BumpCandidate {
       };
 }
 
+/// Local summary of a completed trip saved for the Trips tab (F1/F2).
+///
+/// Stored strictly on-device and never uploaded to the server.
+class TripRecord {
+  const TripRecord({
+    required this.id,
+    required this.destinationName,
+    required this.routeSource,
+    required this.startedAt,
+    required this.endedAt,
+    required this.distanceMeters,
+    required this.bumpCount,
+    this.reviewed = false,
+  });
+
+  factory TripRecord.fromRow(Map<String, Object?> row) => TripRecord(
+        id: row['id'] as String,
+        destinationName: row['destination_name'] as String,
+        routeSource: row['route_source'] as String,
+        startedAt: DateTime.fromMillisecondsSinceEpoch(row['started_at'] as int, isUtc: true),
+        endedAt: DateTime.fromMillisecondsSinceEpoch(row['ended_at'] as int, isUtc: true),
+        distanceMeters: (row['distance_m'] as num).toDouble(),
+        bumpCount: row['bump_count'] as int,
+        reviewed: (row['reviewed'] as int) != 0,
+      );
+
+  final String id;
+  final String destinationName;
+  final String routeSource;
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final double distanceMeters;
+  final int bumpCount;
+  final bool reviewed;
+
+  Duration get duration {
+    final diff = endedAt.difference(startedAt);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'destination_name': destinationName,
+        'route_source': routeSource,
+        'started_at': startedAt.millisecondsSinceEpoch,
+        'ended_at': endedAt.millisecondsSinceEpoch,
+        'distance_m': distanceMeters,
+        'bump_count': bumpCount,
+        'reviewed': reviewed ? 1 : 0,
+      };
+}
+
 enum OutboxStatus { queued, sent, rejected }
 
 /// A contribution waiting to be sent, or the record of how it ended.

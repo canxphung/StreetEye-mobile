@@ -198,18 +198,26 @@ void main() {
     expect(find.text('Kết thúc'), findsOneWidget);
     expect(find.text('Báo'), findsOneWidget);
 
-    // End trip -> E1 -> back to B2 (pump FakeAsync + wait real SQLite isolate clear)
+    // End trip -> E1 -> back to B2 (pump FakeAsync + wait real SQLite isolate clear and trip save)
     await tester.tap(find.text('Kết thúc'));
     await tester.pump();
     final deadline = DateTime.now().add(const Duration(seconds: 3));
-    while (trip.phase != TripPhase.review && DateTime.now().isBefore(deadline)) {
+    while ((trip.phase != TripPhase.review || contributions.trips.isEmpty) &&
+        DateTime.now().isBefore(deadline)) {
       await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
       await tester.pump(const Duration(milliseconds: 20));
     }
     expect(trip.phase, TripPhase.review, reason: 'phase stuck at ${trip.phase}');
+    expect(contributions.trips.length, 1, reason: 'completed trip must be persisted for F1');
     await tester.pumpAndSettle();
     expect(find.text('Xem lại chuyến đi'), findsOneWidget);
     await tester.tap(find.text('Xong · về bản đồ'));
+    final reviewDeadline = DateTime.now().add(const Duration(seconds: 3));
+    while (!contributions.trips.single.reviewed && DateTime.now().isBefore(reviewDeadline)) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    expect(contributions.trips.single.reviewed, isTrue);
     await tester.pumpAndSettle();
     expect(find.text('Tìm điểm đến…'), findsOneWidget);
   });

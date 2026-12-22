@@ -2,7 +2,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../features/a_access/access_screen.dart';
 import '../features/a_access/welcome_screen.dart';
-import '../features/b_map/map_home_screen.dart';
+import '../features/f_tabs/main_shell_screen.dart';
 import '../services/radar/permissions_service.dart';
 import '../ui/theme/app_colors.dart';
 import '../ui/theme/app_theme.dart';
@@ -43,7 +43,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
   void _openMap(BuildContext context) {
     Navigator.of(context).pushReplacement(
       MaterialPageRoute(
-        builder: (_) => MapHomeScreen(dependencies: widget.dependencies),
+        builder: (_) => MainShellScreen(dependencies: widget.dependencies),
       ),
     );
   }
@@ -87,7 +87,7 @@ class _StreetEyeAppState extends State<StreetEyeApp> {
             );
           }
           if (widget.dependencies.initialLocationStatus == AppPermissionStatus.granted) {
-            return MapHomeScreen(dependencies: widget.dependencies);
+            return MainShellScreen(dependencies: widget.dependencies);
           }
           return AccessScreen(
             permissions: widget.dependencies.permissions,

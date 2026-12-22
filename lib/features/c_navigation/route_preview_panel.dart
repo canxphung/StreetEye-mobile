@@ -59,7 +59,14 @@ class RoutePreviewPanel extends StatelessWidget {
               children: [
                 AppSpinner(size: 22, color: AppColors.brandPrimary),
                 SizedBox(width: AppSpace.s12),
-                Text('Đang tính tuyến xe máy...', style: AppText.bodyStrong),
+                Expanded(
+                  child: Text(
+                    'Đang tính tuyến xe máy...',
+                    style: AppText.bodyStrong,
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  ),
+                ),
               ],
             ),
             const SizedBox(height: AppSpace.s16),
@@ -130,7 +137,14 @@ class RoutePreviewPanel extends StatelessWidget {
                 children: [
                   AppSpinner(size: 16, color: AppColors.brandPrimary),
                   SizedBox(width: AppSpace.s8),
-                  Text('Đang kiểm tra điểm nguy hiểm...', style: AppText.bodySmall),
+                  Expanded(
+                    child: Text(
+                      'Đang kiểm tra điểm nguy hiểm...',
+                      style: AppText.bodySmall,
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                  ),
                 ],
               )
             else if (snapshotError != null)

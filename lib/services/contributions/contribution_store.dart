@@ -1,11 +1,12 @@
 import 'package:sqflite/sqflite.dart';
 import 'contribution.dart';
 
-/// SQLite storage for bumps awaiting review and contributions awaiting upload.
+/// SQLite storage for bumps awaiting review, contributions awaiting upload,
+/// and completed local trip summaries (F1/F2).
 ///
 /// Everything is written as soon as it happens, so a killed app or a dead
-/// battery loses nothing. Rows are deleted once they are no longer useful:
-/// the app must not keep a history of where the rider has been.
+/// battery loses nothing. Only bumps confirmed by the rider ever leave the
+/// device; `trips` stays strictly local.
 class ContributionStore {
   ContributionStore({this._factory, this._path = 'streeteye_contributions.db'});
 
@@ -26,7 +27,7 @@ class ContributionStore {
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
         options: OpenDatabaseOptions(
-          version: 2,
+          version: 3,
           // sqflite shares one connection per path by default, so closing a
           // disposed store would also close the one that replaced it.
           singleInstance: false,
@@ -55,10 +56,34 @@ class ContributionStore {
                 updated_at INTEGER NOT NULL,
                 result TEXT
               )''');
+            await db.execute('''
+              CREATE TABLE trips(
+                id TEXT PRIMARY KEY,
+                destination_name TEXT NOT NULL,
+                route_source TEXT NOT NULL,
+                started_at INTEGER NOT NULL,
+                ended_at INTEGER NOT NULL,
+                distance_m REAL NOT NULL,
+                bump_count INTEGER NOT NULL,
+                reviewed INTEGER NOT NULL DEFAULT 0
+              )''');
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
               await db.execute('ALTER TABLE bump_candidates ADD COLUMN trip_id TEXT');
+            }
+            if (oldVersion < 3) {
+              await db.execute('''
+                CREATE TABLE IF NOT EXISTS trips(
+                  id TEXT PRIMARY KEY,
+                  destination_name TEXT NOT NULL,
+                  route_source TEXT NOT NULL,
+                  started_at INTEGER NOT NULL,
+                  ended_at INTEGER NOT NULL,
+                  distance_m REAL NOT NULL,
+                  bump_count INTEGER NOT NULL,
+                  reviewed INTEGER NOT NULL DEFAULT 0
+                )''');
             }
           },
         ),
@@ -170,6 +195,23 @@ class ContributionStore {
       where: "id = ? AND status = 'queued'",
       whereArgs: [id],
     );
+  }
+
+  Future<void> saveTrip(TripRecord trip) async {
+    final db = await _open();
+    await db.insert('trips', trip.toRow(), conflictAlgorithm: ConflictAlgorithm.replace);
+  }
+
+  /// Returns local trip history, newest first.
+  Future<List<TripRecord>> trips() async {
+    final db = await _open();
+    final rows = await db.query('trips', orderBy: 'ended_at DESC, id DESC');
+    return rows.map(TripRecord.fromRow).toList();
+  }
+
+  Future<void> markTripReviewed(String id) async {
+    final db = await _open();
+    await db.update('trips', {'reviewed': 1}, where: 'id = ?', whereArgs: [id]);
   }
 
   Future<void> prune(DateTime now) async {

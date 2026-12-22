@@ -7,6 +7,11 @@ class AppPrefsStore {
   AppPrefsStore({this._factory, this._path = 'streeteye_prefs.db'});
 
   static const onboardingSeenKey = 'onboarding_seen';
+  static const voiceEnabledKey = 'voice_enabled';
+  static const alertDistanceMetersKey = 'alert_distance_m';
+  static const autoBumpDetectKey = 'auto_bump_detect';
+
+  static const defaultAlertDistanceMeters = 100;
 
   final DatabaseFactory? _factory;
   final String _path;
@@ -17,6 +22,19 @@ class AppPrefsStore {
   bool get isLoaded => _loaded;
 
   bool get onboardingSeen => _cache[onboardingSeenKey] == 'true';
+
+  /// F4 voice guidance setting (defaults to enabled so existing riders hear alerts).
+  bool get voiceEnabled => getBool(voiceEnabledKey, defaultValue: true);
+
+  /// F4 alert trigger distance in meters (defaults to 100 m matching GeofenceEngine).
+  int get alertDistanceMeters {
+    final parsed = int.tryParse(_cache[alertDistanceMetersKey] ?? '');
+    if (parsed == null) return defaultAlertDistanceMeters;
+    return parsed.clamp(50, 200);
+  }
+
+  /// F4 automatic strong-bump detection toggle (defaults to enabled).
+  bool get autoBumpDetect => getBool(autoBumpDetectKey, defaultValue: true);
 
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
@@ -62,6 +80,13 @@ class AppPrefsStore {
   }
 
   Future<void> setOnboardingSeen(bool seen) => setBool(onboardingSeenKey, seen);
+
+  Future<void> setVoiceEnabled(bool enabled) => setBool(voiceEnabledKey, enabled);
+
+  Future<void> setAlertDistanceMeters(int meters) =>
+      setString(alertDistanceMetersKey, meters.clamp(50, 200).toString());
+
+  Future<void> setAutoBumpDetect(bool enabled) => setBool(autoBumpDetectKey, enabled);
 
   Future<void> close() async {
     final db = _db;

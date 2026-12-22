@@ -41,6 +41,7 @@ class ContributionRepository extends ChangeNotifier {
 
   List<BumpCandidate> _bumps = const [];
   List<OutboxItem> _items = const [];
+  List<TripRecord> _trips = const [];
   Future<void>? _flushing;
   bool _flushAgain = false;
   bool _waitingForLogin = false;
@@ -59,6 +60,9 @@ class ContributionRepository extends ChangeNotifier {
     if (tripId == null) return const [];
     return [for (final b in _bumps) if (b.tripId == tripId) b];
   }
+
+  /// Completed local trips for F1/F2, newest first.
+  List<TripRecord> get trips => _trips;
 
   /// Everything in the outbox, including recently sent and rejected items.
   List<OutboxItem> get items => _items;
@@ -137,6 +141,20 @@ class ContributionRepository extends ChangeNotifier {
   /// The rider dismissed the bump: it is deleted and never sent.
   Future<void> dismissBump(String id) async {
     await _store.dismissCandidate(id);
+    await _reload();
+  }
+
+  /// Persists a completed trip locally for the Trips tab (F1/F2).
+  Future<void> saveTrip(TripRecord trip) async {
+    if (trip.id.isEmpty) return;
+    await _store.saveTrip(trip);
+    await _reload();
+  }
+
+  /// Marks a trip as reviewed once the rider finishes E1.
+  Future<void> markTripReviewed(String tripId) async {
+    if (tripId.isEmpty) return;
+    await _store.markTripReviewed(tripId);
     await _reload();
   }
 
@@ -280,9 +298,11 @@ class ContributionRepository extends ChangeNotifier {
     if (_disposed) return;
     final bumps = await _store.candidates();
     final items = await _store.items();
+    final trips = await _store.trips();
     if (_disposed) return;
     _bumps = bumps;
     _items = items;
+    _trips = trips;
     _changed();
   }
 

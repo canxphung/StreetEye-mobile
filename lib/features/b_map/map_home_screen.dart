@@ -230,6 +230,20 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
   Future<void> _endTrip({bool openReview = true}) async {
     final summary = await _trip.endTrip();
     if (summary == null || !mounted) return;
+    final bumpCount = _deps.contributions.pendingBumpsForTrip(summary.tripId).length;
+    await _deps.contributions.saveTrip(
+      TripRecord(
+        id: summary.tripId,
+        destinationName: summary.destinationName,
+        routeSource: summary.routeSource.name,
+        startedAt: summary.startedAt,
+        endedAt: summary.endedAt,
+        distanceMeters: summary.distanceMeters,
+        bumpCount: bumpCount,
+        reviewed: bumpCount == 0,
+      ),
+    );
+    if (!mounted) return;
     if (!openReview) {
       _trip.finishReview();
       return;
@@ -240,6 +254,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
           summary: summary,
           contributions: _deps.contributions,
           onDone: () {
+            if (bumpCount > 0) {
+              unawaited(_deps.contributions.markTripReviewed(summary.tripId));
+            }
             Navigator.of(context).pop();
             _trip.finishReview();
           },

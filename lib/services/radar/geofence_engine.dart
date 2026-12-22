@@ -15,22 +15,24 @@ class GeofenceEngine {
     required List<TurnCuePoint> turnCues,
     required void Function(TurnCuePoint cue) onApproachingTurn,
     required void Function(String maneuverId) onPassedTurn,
+    double alertDistanceMeters = 100.0,
   }) {
     final List<HazardPoint> toAlert = [];
+    final resetDistance = alertDistanceMeters + 50.0;
 
-    // 1. Evaluate Hazards (50m - 100m ahead)
+    // 1. Evaluate Hazards (default 100m ahead)
     for (final h in hazards) {
       if (!h.alertEligible) continue;
 
       final dist = haversineMeters(userLat, userLng, h.lat, h.lng);
 
-      // Reset cooldown once user is > 150m away
-      if (dist > 150) {
+      // Reset cooldown once user moves well past the alert zone
+      if (dist > resetDistance) {
         _alertedHazards.remove(h.id);
         continue;
       }
 
-      if (dist <= 100 && !_alertedHazards.contains(h.id)) {
+      if (dist <= alertDistanceMeters && !_alertedHazards.contains(h.id)) {
         final targetBearing = bearingDegrees(userLat, userLng, h.lat, h.lng);
         final angleDiff = angularDifference(userHeading, targetBearing);
 
