@@ -1,0 +1,115 @@
+# Builds a release APK on GitHub so nobody needs the Android SDK locally.
+# Download it from the run page: Summary → Artifacts → streeteye-apk-<run>.
+#
+# Repository variables (Settings → Secrets and variables → Actions → Variables).
+# They end up inside the APK anyway, so they are not secrets:
+#   STREETEYE_API             https://<backend>.onrender.com
+#   SUPABASE_URL              https://<project-ref>.supabase.co
+#   SUPABASE_PUBLISHABLE_KEY  sb_publishable_...
+# Optional secret ANDROID_DEBUG_KEYSTORE_BASE64 keeps one signature across builds,
+# so a new APK installs over the old one and keeps the app's local data.
+
+name: Build APK
+
+on:
+  workflow_dispatch:
+  push:
+    paths-ignore:
+      - 'docs/**'
+      - '**.md'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-apk-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  apk:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      STREETEYE_API: ${{ vars.STREETEYE_API }}
+      SUPABASE_URL: ${{ vars.SUPABASE_URL }}
+      SUPABASE_PUBLISHABLE_KEY: ${{ vars.SUPABASE_PUBLISHABLE_KEY }}
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Check build settings
+        run: |
+          missing=0
+          for name in STREETEYE_API SUPABASE_URL SUPABASE_PUBLISHABLE_KEY; do
+            if [ -z "${!name}" ]; then
+              echo "::error::Repository variable $name is not set (Settings → Secrets and variables → Actions → Variables)."
+              missing=1
+            fi
+          done
+          [ "$missing" = 0 ] || exit 1
+          case "$STREETEYE_API" in https://*) ;; *) echo "::error::STREETEYE_API must start with https://"; exit 1 ;; esac
+          case "$STREETEYE_API" in */) echo "::error::STREETEYE_API must not end with /"; exit 1 ;; esac
+          case "$SUPABASE_URL" in https://*.supabase.co) ;; *) echo "::error::SUPABASE_URL must look like https://<project-ref>.supabase.co"; exit 1 ;; esac
+
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: '17'
+          cache: gradle
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          flutter-version: 3.50.3
+          cache: true
+
+      - name: Restore signing key
+        env:
+          KEYSTORE: ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "$KEYSTORE" ]; then
+            mkdir -p ~/.android
+            echo "$KEYSTORE" | base64 -d > ~/.android/debug.keystore
+          else
+            echo "::warning::ANDROID_DEBUG_KEYSTORE_BASE64 is not set. Every build gets a new signature: uninstall the old app (and lose its local data) before installing a new APK."
+          fi
+
+      - run: flutter pub get
+      - run: flutter analyze
+      - run: flutter test
+
+      - name: Build APK
+        run: |
+          flutter build apk --release \
+            --build-number=${{ github.run_number }} \
+            --dart-define=STREETEYE_API="$STREETEYE_API" \
+            --dart-define=SUPABASE_URL="$SUPABASE_URL" \
+            --dart-define=SUPABASE_PUBLISHABLE_KEY="$SUPABASE_PUBLISHABLE_KEY" \
+            --dart-define=STREETEYE_DATA_MODE=demo \
+            --dart-define=STREETEYE_USE_BACKEND_MAPS=true
+
+      # The APK checklist asks for the mobile SHA and the APK's SHA-256: both go in the run summary.
+      - name: Summarize
+        run: |
+          apk=build/app/outputs/flutter-apk/app-release.apk
+          sha=$(sha256sum "$apk" | cut -d' ' -f1)
+          echo "$sha  app-release.apk" > "$apk.sha256"
+          {
+            echo "### StreetEye APK #${{ github.run_number }}"
+            echo
+            echo "| | |"
+            echo "| --- | --- |"
+            echo "| Commit | \`${GITHUB_SHA::7}\` on \`$GITHUB_REF_NAME\` |"
+            echo "| Backend | $STREETEYE_API |"
+            echo "| SHA-256 | \`$sha\` |"
+            echo "| Size | $(du -h "$apk" | cut -f1) |"
+            echo "| Signing | ${{ secrets.ANDROID_DEBUG_KEYSTORE_BASE64 != '' && 'fixed debug key' || 'new key each build' }} |"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+      - uses: actions/upload-artifact@v7
+        with:
+          name: streeteye-apk-${{ github.run_number }}
+          path: |
+            build/app/outputs/flutter-apk/app-release.apk
+            build/app/outputs/flutter-apk/app-release.apk.sha256
+          if-no-files-found: error
+          retention-days: 14
