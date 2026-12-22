@@ -57,6 +57,9 @@ class TurnCuePoint {
   final double lng;
   final double approachBearing;
   final double bearingToleranceDeg;
+  final String? imageUrl;
+  final String? imageAttribution;
+  final DateTime? imageExpiresAt;
 
   TurnCuePoint({
     required this.maneuverId,
@@ -66,11 +69,35 @@ class TurnCuePoint {
     required this.lng,
     required this.approachBearing,
     required this.bearingToleranceDeg,
+    this.imageUrl,
+    this.imageAttribution,
+    this.imageExpiresAt,
   });
+
+  /// Returns an HTTPS landmark photo URL when present and not yet expired (C3).
+  String? liveImageUrl(DateTime now) {
+    final url = imageUrl;
+    if (url == null || url.isEmpty || !url.startsWith('https://')) return null;
+    final exp = imageExpiresAt;
+    if (exp != null && !now.toUtc().isBefore(exp.toUtc())) return null;
+    return url;
+  }
 
   factory TurnCuePoint.fromJson(Map<String, dynamic> json) {
     final cue = json['cue'];
     final loc = cue['turn_location'];
+    String? imageUrl;
+    String? imageAttribution;
+    DateTime? imageExpiresAt;
+    final images = cue['images'];
+    if (images is List && images.isNotEmpty && images.first is Map) {
+      final first = images.first as Map;
+      if (first['url'] is String) imageUrl = first['url'] as String;
+      if (first['attribution'] is String) imageAttribution = first['attribution'] as String;
+      if (first['url_expires_at'] is String) {
+        imageExpiresAt = DateTime.tryParse(first['url_expires_at'] as String);
+      }
+    }
     return TurnCuePoint(
       maneuverId: json['maneuver_id'],
       landmarkNameVi: cue['landmark_name_vi'] ?? '',
@@ -79,6 +106,9 @@ class TurnCuePoint {
       lng: (loc['longitude'] as num).toDouble(),
       approachBearing: (cue['approach_bearing'] as num).toDouble(),
       bearingToleranceDeg: (cue['bearing_tolerance_deg'] as num? ?? 30).toDouble(),
+      imageUrl: imageUrl,
+      imageAttribution: imageAttribution,
+      imageExpiresAt: imageExpiresAt,
     );
   }
 }

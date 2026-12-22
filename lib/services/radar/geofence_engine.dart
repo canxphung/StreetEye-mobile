@@ -87,5 +87,50 @@ class GeofenceEngine {
     return ((a - b + 540) % 360 - 180).abs();
   }
 
+  /// Shortest distance in meters from `(lat, lng)` to a polyline (used for C21 off-route detection).
+  static double distanceToPolylineMeters(
+    double lat,
+    double lng,
+    List<({double lat, double lng})> points,
+  ) {
+    if (points.isEmpty) return double.infinity;
+    if (points.length == 1) {
+      return haversineMeters(lat, lng, points.first.lat, points.first.lng);
+    }
+    var best = double.infinity;
+    for (var i = 1; i < points.length; i++) {
+      final a = points[i - 1];
+      final b = points[i];
+      final d = distanceToSegmentMeters(lat, lng, a.lat, a.lng, b.lat, b.lng);
+      if (d < best) best = d;
+    }
+    return best;
+  }
+
+  /// Distance in meters from `(lat, lng)` to segment `a -> b` via local tangent projection.
+  static double distanceToSegmentMeters(
+    double lat,
+    double lng,
+    double aLat,
+    double aLng,
+    double bLat,
+    double bLng,
+  ) {
+    const metersPerLat = 111320.0;
+    final metersPerLng = metersPerLat * cos(_rad(lat));
+    final ax = (aLng - lng) * metersPerLng;
+    final ay = (aLat - lat) * metersPerLat;
+    final bx = (bLng - lng) * metersPerLng;
+    final by = (bLat - lat) * metersPerLat;
+    final dx = bx - ax;
+    final dy = by - ay;
+    final lenSq = dx * dx + dy * dy;
+    if (lenSq == 0) return sqrt(ax * ax + ay * ay);
+    final t = (-(ax * dx + ay * dy) / lenSq).clamp(0.0, 1.0);
+    final px = ax + t * dx;
+    final py = ay + t * dy;
+    return sqrt(px * px + py * py);
+  }
+
   static double _rad(double deg) => deg * pi / 180.0;
 }

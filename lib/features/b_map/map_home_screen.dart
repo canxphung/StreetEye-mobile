@@ -27,6 +27,7 @@ import '../d_report/session_expired_dialog.dart';
 import '../e_review/trip_review_screen.dart';
 import 'area_hazards_controller.dart';
 import 'diagnostics_sheet.dart';
+import 'hazard_cluster_sheet.dart';
 import 'hazard_detail_modal.dart';
 import 'map_status_overlays.dart';
 import 'streeteye_map_view.dart';
@@ -258,6 +259,8 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
 
   void _openHazardDetail(HazardPoint h) {
     final pos = _trip.lastPosition;
+    final isPreview = _trip.phase == TripPhase.preview;
+    final isSample = _trip.previewRoute?.source == MapRouteSource.sample;
     showModalBottomSheet<void>(
       context: context,
       isScrollControlled: true,
@@ -270,6 +273,25 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         latitude: pos?.latitude,
         longitude: pos?.longitude,
         accuracyM: pos?.accuracy,
+        previewOnly: isPreview,
+        isSampleRoute: isSample,
+      ),
+    );
+  }
+
+  void _openHazardCluster(List<HazardPoint> cluster) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => HazardClusterSheet(
+        hazards: cluster,
+        distanceFor: (h) => _trip.distanceTo(h.lat, h.lng),
+        onClose: () => Navigator.of(sheetContext).pop(),
+        onSelect: (selected) {
+          Navigator.of(sheetContext).pop();
+          _openHazardDetail(selected);
+        },
       ),
     );
   }
@@ -370,6 +392,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                 userPosition: userGeo,
                 destination: destination,
                 onHazardTap: _openHazardDetail,
+                onClusterTap: _openHazardCluster,
                 recenterToken: _recenterToken,
                 tileUrlTemplate: _deps.config.tileUrlTemplate,
                 attributionBottomOffset: attributionBottom,
@@ -385,6 +408,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                     onStart: _startTripFromPreview,
                     onRetry: _retryPreview,
                     onCancel: _trip.cancelPreview,
+                    clientConfig: _deps.clientConfig,
                   ),
                 ),
               if (isActive)

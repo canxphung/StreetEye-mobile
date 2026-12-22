@@ -83,6 +83,8 @@ class HazardDetailModal extends StatefulWidget {
     this.latitude,
     this.longitude,
     this.accuracyM,
+    this.previewOnly = false,
+    this.isSampleRoute = false,
     this.now,
   });
 
@@ -93,6 +95,10 @@ class HazardDetailModal extends StatefulWidget {
   final double? latitude;
   final double? longitude;
   final double? accuracyM;
+
+  /// C12–C14: hides vote buttons when previewing a pin on a C2 route.
+  final bool previewOnly;
+  final bool isSampleRoute;
   final DateTime Function()? now;
 
   @override
@@ -227,6 +233,10 @@ class _HazardDetailModalState extends State<HazardDetailModal> {
           verified: copy.verified,
           showMarker: true,
           showStats: hasStats,
+          previewMode: widget.previewOnly,
+          previewNote: widget.isSampleRoute
+              ? 'Dữ liệu minh họa · xem trước khi khởi hành'
+              : 'Xem trước trên tuyến · xác thực sau khi đi qua',
           voteState: voteState,
           confidenceLabel: confidenceLabel,
           confidence: score,
@@ -236,8 +246,9 @@ class _HazardDetailModalState extends State<HazardDetailModal> {
           updatedSuffix: updatedSuffix,
           question: copy.question,
           footnote: copy.footnote,
-          onStillThere: () => _vote(VerificationResult.stillPresent),
-          onGone: () => _vote(VerificationResult.cleared),
+          onStillThere: widget.previewOnly ? null : () => _vote(VerificationResult.stillPresent),
+          onGone: widget.previewOnly ? null : () => _vote(VerificationResult.cleared),
+          onBackToMap: widget.previewOnly ? () => Navigator.of(context).pop() : null,
         );
       },
     );

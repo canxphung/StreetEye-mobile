@@ -1,5 +1,6 @@
 import 'package:material_ui/material_ui.dart';
 import '../../services/maps/map_models.dart';
+import '../../services/offline/route_snapshot.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_spacing.dart';
 import '../../ui/theme/app_text.dart';
@@ -19,12 +20,16 @@ class RoutePreviewPanel extends StatelessWidget {
     required this.onStart,
     required this.onRetry,
     required this.onCancel,
+    this.clientConfig,
   });
 
   final TripController trip;
   final VoidCallback onStart;
   final VoidCallback onRetry;
   final VoidCallback onCancel;
+
+  /// Optional `/config` payload used for C17 coverage-polygon checks when provided by P5.
+  final ClientConfig? clientConfig;
 
   @override
   Widget build(BuildContext context) {
@@ -135,12 +140,28 @@ class RoutePreviewPanel extends StatelessWidget {
                 action: 'Thử lại',
                 onAction: onRetry,
               )
-            else if (snapshot != null)
-              AppBanner(
-                type: AppBannerType.info,
-                message: 'Tìm thấy ${snapshot.hazards.length} điểm nguy hiểm và '
-                    '${snapshot.turnCues.length} mốc rẽ StreetEye.',
-              ),
+            else if (snapshot != null) ...[
+              if (_isOutsideCoverage(route, snapshot))
+                const AppBanner(
+                  type: AppBannerType.warning,
+                  message: 'Chưa có dữ liệu cho tuyến này · vùng demo: ĐHQG, Quận 10, Bách Khoa.',
+                )
+              else
+                AppBanner(
+                  type: AppBannerType.info,
+                  message: 'Tìm thấy ${snapshot.hazards.length} điểm nguy hiểm và '
+                      '${snapshot.turnCues.length} mốc rẽ StreetEye.',
+                ),
+              if (snapshot.hazards.any((h) => h.type == 'flood')) ...[
+                const SizedBox(height: AppSpace.s8),
+                AppBanner(
+                  type: AppBannerType.warning,
+                  message: 'Tuyến đi qua '
+                      '${snapshot.hazards.where((h) => h.type == 'flood').length} điểm ngập · '
+                      'chú ý quan sát mặt đường.',
+                ),
+              ],
+            ],
             const SizedBox(height: AppSpace.s16),
             Row(
               children: [
@@ -165,6 +186,17 @@ class RoutePreviewPanel extends StatelessWidget {
         ],
       ),
     );
+  }
+
+  bool _isOutsideCoverage(PlannedRoute route, RouteSnapshot snapshot) {
+    if (snapshot.covered == false) return true;
+    if (route.destination.regionHint == 'outside') return true;
+    final cfg = clientConfig;
+    if (cfg != null && cfg.coverageRegions.isNotEmpty) {
+      final anyCovered = route.points.any((p) => cfg.isPointCovered(p.latitude, p.longitude));
+      if (!anyCovered) return true;
+    }
+    return false;
   }
 
   static String _formatDistance(double meters) {

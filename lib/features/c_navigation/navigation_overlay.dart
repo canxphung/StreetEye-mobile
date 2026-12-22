@@ -131,6 +131,14 @@ class NavigationOverlay extends StatelessWidget {
   }
 
   Widget _buildTopBanner() {
+    if (trip.isRerouting) {
+      return const TurnBanner(
+        icon: AppIcons.refresh,
+        distance: 'Lệch tuyến',
+        instruction: 'Đang tìm tuyến mới...',
+      );
+    }
+
     final hazard = trip.activeHazardAlert;
     if (hazard != null) {
       final dist = trip.activeHazardDistanceM?.round() ?? 0;
@@ -152,11 +160,15 @@ class NavigationOverlay extends StatelessWidget {
     if (cue != null) {
       final dist = trip.distanceTo(cue.lat, cue.lng)?.round() ?? 0;
       final turn = trip.activeRoute?.maneuvers.where((m) => m.maneuverId == cue.maneuverId).firstOrNull;
+      final photoUrl = cue.liveImageUrl(DateTime.now());
       return TurnBanner(
         icon: turnIconFor(turn?.direction ?? TurnDirection.straight),
         distance: '$dist m',
         instruction: cue.instructionVi.isNotEmpty ? cue.instructionVi : cue.landmarkNameVi,
-        noPhotoNote: true,
+        photo: photoUrl != null ? NetworkImage(photoUrl) : null,
+        photoHint: photoUrl != null && cue.landmarkNameVi.isNotEmpty ? cue.landmarkNameVi : null,
+        photoAttribution: photoUrl != null ? cue.imageAttribution : null,
+        noPhotoNote: photoUrl == null,
       );
     }
 

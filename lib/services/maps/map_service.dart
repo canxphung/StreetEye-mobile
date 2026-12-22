@@ -12,10 +12,14 @@ abstract interface class MapService {
   Future<PlaceLocation> getPlace(String refId);
 
   /// Plans a motorcycle route from [origin] to [destination].
+  ///
+  /// Optional [via] holds intermediate waypoints (for C11/C16 flood detour once
+  /// the backend proxy accepts `via`).
   Future<PlannedRoute> planRoute({
     required GeoPoint origin,
     required PlaceLocation destination,
     required String dataMode,
+    List<GeoPoint>? via,
   });
 
   void dispose();

@@ -105,6 +105,12 @@ class TripController extends ChangeNotifier {
   /// Drop a queued C4 prompt once the rider is far beyond the hazard.
   static const postPassMaxDistanceMeters = 250.0;
 
+  /// C21: off-route detection thresholds and VietMap quota cooldown.
+  static const offRouteThresholdMeters = 40.0;
+  static const offRouteFixCount = 3;
+  static const rerouteMinSpeedMps = 10.0 / 3.6;
+  static const rerouteCooldown = Duration(seconds: 30);
+
   TripController({
     required this._mapService,
     required this._routes,
@@ -155,6 +161,11 @@ class TripController extends ChangeNotifier {
   bool _arrived = false;
   bool _seenOutsideArrivalZone = false;
   DateTime? _arrivedAt;
+  int _offRouteStreak = 0;
+  bool _rerouting = false;
+  DateTime? _lastRerouteAt;
+  int _rerouteCount = 0;
+  int _routeEpoch = 0;
   bool _disposed = false;
 
   TurnCuePoint? _approachingCue;
@@ -211,6 +222,8 @@ class TripController extends ChangeNotifier {
   bool get restoredOfferPending => _restoredOfferPending && _routes.route != null && _phase == TripPhase.idle;
   bool get arrived => _arrived && _phase == TripPhase.active;
   DateTime? get arrivedAt => _arrivedAt;
+  bool get isRerouting => _rerouting && _phase == TripPhase.active;
+  int get rerouteCount => _rerouteCount;
   TripSummary? get lastSummary => _lastSummary;
 
   TurnCuePoint? get approachingCue => _approachingCue;
@@ -378,6 +391,11 @@ class TripController extends ChangeNotifier {
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _rerouteCount = 0;
+    _routeEpoch++;
     _previewRoute = null;
     _previewSnapshot = null;
     _previewRouteError = null;
@@ -407,6 +425,9 @@ class TripController extends ChangeNotifier {
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _routeEpoch++;
     _changed();
     await _routes.startRoute(route.toRouteRequest(), tripId: _activeTripId);
   }
@@ -446,6 +467,11 @@ class TripController extends ChangeNotifier {
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _rerouteCount = 0;
+    _routeEpoch++;
     _restoredOfferPending = false;
     _lastSummary = null;
     _phase = TripPhase.active;
@@ -496,6 +522,10 @@ class TripController extends ChangeNotifier {
     _arrived = false;
     _seenOutsideArrivalZone = false;
     _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _routeEpoch++;
     _activeRoute = null;
     _activeTripId = null;
     _tripStartedAt = null;
@@ -544,6 +574,10 @@ class TripController extends ChangeNotifier {
     if (activeRoute != null && _shouldMarkArrived(pos, activeRoute)) {
       _markArrived();
       return;
+    }
+
+    if (activeRoute != null && !_rerouting && _checkOffRoute(pos, activeRoute)) {
+      unawaited(_rerouteFrom(pos, activeRoute.destination));
     }
 
     final engine = _engine;
@@ -663,6 +697,58 @@ class TripController extends ChangeNotifier {
       return GeofenceEngine.angularDifference(legBearing, toDestBearing) > 90;
     }
     return false;
+  }
+
+  bool _checkOffRoute(Position pos, PlannedRoute route) {
+    if (pos.speed <= rerouteMinSpeedMps || route.points.length < 2) return false;
+    final poly = [for (final p in route.points) (lat: p.latitude, lng: p.longitude)];
+    final dist = GeofenceEngine.distanceToPolylineMeters(pos.latitude, pos.longitude, poly);
+    if (dist <= offRouteThresholdMeters) {
+      _offRouteStreak = 0;
+      return false;
+    }
+    _offRouteStreak++;
+    if (_offRouteStreak < offRouteFixCount) return false;
+    final last = _lastRerouteAt;
+    if (last != null && _now().difference(last) < rerouteCooldown) return false;
+    return true;
+  }
+
+  /// C21: recalculates the route from the rider's current GPS position and saves a new snapshot.
+  Future<void> _rerouteFrom(Position pos, PlaceLocation destination) async {
+    final epoch = _routeEpoch;
+    final tripId = _activeTripId;
+    _rerouting = true;
+    _offRouteStreak = 0;
+    _lastRerouteAt = _now();
+    _changed();
+    try {
+      final replanned = await _mapService.planRoute(
+        origin: GeoPoint(latitude: pos.latitude, longitude: pos.longitude),
+        destination: destination,
+        dataMode: dataMode,
+      );
+      if (_disposed || epoch != _routeEpoch || _phase != TripPhase.active || _arrived) {
+        return;
+      }
+      _activeRoute = replanned;
+      _engine = GeofenceEngine();
+      _approachingCue = null;
+      _activeHazardAlert = null;
+      _activeHazardDistanceM = null;
+      _pendingPostPassHazard = null;
+      _activePostPassPrompt = null;
+      _rerouteCount++;
+      _rerouting = false;
+      _changed();
+      await _routes.startRoute(replanned.toRouteRequest(), tripId: tripId);
+    } on Exception {
+      // Keep the existing route; cooldown stays active to protect VietMap quota.
+      if (!_disposed && epoch == _routeEpoch) {
+        _rerouting = false;
+        _changed();
+      }
+    }
   }
 
   void _markArrived() {

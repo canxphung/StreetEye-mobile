@@ -40,6 +40,8 @@ class HazardDetailSheet extends StatelessWidget {
     this.verified = true,
     this.showMarker = false,
     this.showStats = true,
+    this.previewMode = false,
+    this.previewNote,
     this.voteState = HazardVoteState.idle,
     this.photos = const [],
     this.onStillThere,
@@ -59,6 +61,10 @@ class HazardDetailSheet extends StatelessWidget {
   final bool verified;
   final bool showMarker;
   final bool showStats;
+
+  /// C12–C14: read-only preview opened from C2 before starting the trip.
+  final bool previewMode;
+  final String? previewNote;
   final HazardVoteState voteState;
 
   /// For example "Cao".
@@ -163,6 +169,12 @@ class HazardDetailSheet extends StatelessWidget {
   }
 
   Widget _voteSection() {
+    if (previewMode) {
+      return Text(
+        previewNote ?? 'Dữ liệu minh họa · xem trước khi khởi hành',
+        style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
+      );
+    }
     if (voteState == HazardVoteState.sent) {
       return Text(
         'Bạn đã bỏ phiếu cho điểm này hôm nay',

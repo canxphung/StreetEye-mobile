@@ -54,6 +54,7 @@ class _ControllableMapService implements MapService {
     required GeoPoint origin,
     required PlaceLocation destination,
     required String dataMode,
+    List<GeoPoint>? via,
   }) =>
       _handler(destination);
   @override
