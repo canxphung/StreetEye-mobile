@@ -6,6 +6,7 @@
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
     <uses-permission android:name="android.permission.FOREGROUND_SERVICE_LOCATION" />
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.CAMERA" />
     <!-- The trip's GPS stream holds a wake lock (geolocator enableWakeLock); without this
          permission the stream fails as it opens and C3 never gets a fix. -->
     <uses-permission android:name="android.permission.WAKE_LOCK" />

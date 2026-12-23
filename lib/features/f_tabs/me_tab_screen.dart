@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 import '../../app/app_dependencies.dart';
+import '../../services/contributions/contribution.dart';
 import '../../services/radar/permissions_service.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_spacing.dart';
@@ -9,6 +10,7 @@ import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/app_list_row.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/app_top_bar.dart';
+import '../a_access/email_otp_sheet.dart';
 import '../b_map/diagnostics_sheet.dart';
 
 /// F4 (`19:2641`): Settings, alert/voice toggles, permission shortcuts, account,
@@ -27,6 +29,7 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
 
   AppPermissionStatus _locationStatus = AppPermissionStatus.denied;
   AppPermissionStatus _backgroundStatus = AppPermissionStatus.denied;
+  AppPermissionStatus _cameraStatus = AppPermissionStatus.denied;
   AppPermissionStatus _notificationStatus = AppPermissionStatus.denied;
 
   AppDependencies get _deps => widget.dependencies;
@@ -56,13 +59,15 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
       final results = await Future.wait([
         _deps.permissions.locationWhenInUseStatus(),
         _deps.permissions.locationAlwaysStatus(),
+        _deps.permissions.cameraStatus(),
         _deps.permissions.notificationStatus(),
       ]);
       if (!mounted) return;
       setState(() {
         _locationStatus = results[0];
         _backgroundStatus = results[1];
-        _notificationStatus = results[2];
+        _cameraStatus = results[2];
+        _notificationStatus = results[3];
       });
     } on Exception {
       // Keep last known permission snapshot when platform channels fail.
@@ -177,6 +182,30 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _openEmailLogin() async {
+    final supabase = _deps.supabaseAuth;
+    if (supabase == null) return;
+    final verified = await showEmailOtpSheet(
+      context,
+      client: SupabaseEmailOtpAdapter(supabase),
+      queuedCount: _deps.contributions.count(OutboxStatus.queued),
+      expectedOwnerId: _deps.contributions.activeUserId,
+      isLinkingGuest: supabase.userId != null && supabase.isAnonymous,
+    );
+    if (!mounted || verified == null) return;
+    final queued = _deps.contributions.count(OutboxStatus.queued);
+    await _deps.contributions.flush();
+    if (!mounted) return;
+    showAppToast(
+      context,
+      type: AppToastType.saved,
+      title: 'Đã đăng nhập',
+      message: queued > 0
+          ? 'Báo cáo bạn bấm lúc nãy đã được gửi'
+          : 'Email đã được gắn với tài khoản StreetEye của bạn',
+    );
+  }
+
   Future<void> _confirmSignOut() async {
     final supabase = _deps.supabaseAuth;
     if (supabase == null) return;
@@ -228,11 +257,17 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
         listenable: Listenable.merge(listenables),
         builder: (context, _) {
           final userId = _deps.supabaseAuth?.userId ?? _deps.contributions.activeUserId;
+          final linkedEmail = _deps.supabaseAuth?.email;
+          final isAnon = _deps.supabaseAuth?.isAnonymous ?? true;
           final signedIn = userId != null && !_deps.contributions.waitingForLogin;
-          final initials = signedIn ? 'SE' : 'KH';
-          final accountTitle = _deps.supabaseAuth != null
-              ? (signedIn ? 'Tài khoản khách' : 'Chưa đăng nhập')
-              : (signedIn ? 'Đóng góp viên' : 'Chưa đăng nhập');
+          final initials = linkedEmail != null && linkedEmail.isNotEmpty
+              ? linkedEmail.substring(0, linkedEmail.length >= 2 ? 2 : 1).toUpperCase()
+              : (signedIn ? 'SE' : 'KH');
+          final accountTitle = linkedEmail != null && linkedEmail.isNotEmpty
+              ? linkedEmail
+              : (_deps.supabaseAuth != null
+                  ? (signedIn ? 'Tài khoản khách' : 'Chưa đăng nhập')
+                  : (signedIn ? 'Đóng góp viên' : 'Chưa đăng nhập'));
           final accountSubtitle = userId != null
               ? 'ID: ${_shortId(userId)} · data_mode: ${_deps.config.dataMode}'
               : 'Xem bản đồ không cần tài khoản';
@@ -333,6 +368,16 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
                   ),
                 ),
                 _permissionRow(
+                  icon: AppIcons.camera,
+                  title: 'Camera',
+                  status: _cameraStatus,
+                  grantedLabel: 'Đã cho phép',
+                  onTap: () => _handlePermissionTap(
+                    current: _cameraStatus,
+                    request: _deps.permissions.requestCamera,
+                  ),
+                ),
+                _permissionRow(
                   icon: AppIcons.volume,
                   title: 'Thông báo',
                   status: _notificationStatus,
@@ -347,6 +392,13 @@ class _MeTabScreenState extends State<MeTabScreen> with WidgetsBindingObserver {
               _sectionLabel('Hệ thống'),
               const SizedBox(height: AppSpace.s8),
               _cardGroup([
+                if (_deps.supabaseAuth != null && (isAnon || !signedIn))
+                  AppListRow.chevron(
+                    icon: AppIcons.users,
+                    title: signedIn ? 'Liên kết email' : 'Đăng nhập bằng email',
+                    subtitle: 'Giữ nguyên các đóng góp cũ bằng mã 6 số',
+                    onTap: _openEmailLogin,
+                  ),
                 AppListRow.chevron(
                   icon: AppIcons.layers,
                   title: 'Kiểm tra tích hợp',

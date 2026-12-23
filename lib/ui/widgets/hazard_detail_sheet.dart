@@ -44,6 +44,7 @@ class HazardDetailSheet extends StatelessWidget {
     this.previewNote,
     this.voteState = HazardVoteState.idle,
     this.photos = const [],
+    this.onPhotoTap,
     this.onStillThere,
     this.onGone,
     this.voting = false,
@@ -83,6 +84,7 @@ class HazardDetailSheet extends StatelessWidget {
 
   /// Approved evidence photos.
   final List<ImageProvider> photos;
+  final ValueChanged<int>? onPhotoTap;
 
   /// For example "Bạn vừa đi qua? Điểm này còn không?"
   final String question;
@@ -148,9 +150,28 @@ class HazardDetailSheet extends StatelessWidget {
                 scrollDirection: Axis.horizontal,
                 itemCount: photos.length,
                 separatorBuilder: (_, _) => const SizedBox(width: 8),
-                itemBuilder: (_, i) => ClipRRect(
-                  borderRadius: BorderRadius.circular(10),
-                  child: Image(image: photos[i], width: 112, height: 80, fit: BoxFit.cover),
+                itemBuilder: (_, i) => GestureDetector(
+                  onTap: onPhotoTap == null ? null : () => onPhotoTap!(i),
+                  child: ClipRRect(
+                    borderRadius: BorderRadius.circular(10),
+                    child: Image(
+                      image: photos[i],
+                      width: 112,
+                      height: 80,
+                      fit: BoxFit.cover,
+                      errorBuilder: (_, _, _) => Container(
+                        width: 112,
+                        height: 80,
+                        color: AppColors.bgCanvas,
+                        alignment: Alignment.center,
+                        child: const AppIcon(
+                          AppIcons.image,
+                          size: 20,
+                          color: AppColors.textMuted,
+                        ),
+                      ),
+                    ),
+                  ),
                 ),
               ),
             ),

@@ -7,7 +7,7 @@ enum AppPermissionStatus {
   permanentlyDenied,
 }
 
-/// Abstracts Android runtime permissions used in A2 and C19 (K01).
+/// Abstracts Android runtime permissions used in A2, C19 (K01), and E2/E3.
 abstract interface class PermissionService {
   Future<AppPermissionStatus> locationWhenInUseStatus();
   Future<AppPermissionStatus> requestLocationWhenInUse();
@@ -15,6 +15,8 @@ abstract interface class PermissionService {
   Future<AppPermissionStatus> requestLocationAlways();
   Future<AppPermissionStatus> notificationStatus();
   Future<AppPermissionStatus> requestNotification();
+  Future<AppPermissionStatus> cameraStatus();
+  Future<AppPermissionStatus> requestCamera();
   Future<bool> openAppSettings();
 }
 
@@ -54,6 +56,14 @@ class DevicePermissionService implements PermissionService {
   @override
   Future<AppPermissionStatus> requestNotification() async =>
       _map(await ph.Permission.notification.request());
+
+  @override
+  Future<AppPermissionStatus> cameraStatus() async =>
+      _map(await ph.Permission.camera.status);
+
+  @override
+  Future<AppPermissionStatus> requestCamera() async =>
+      _map(await ph.Permission.camera.request());
 
   @override
   Future<bool> openAppSettings() => ph.openAppSettings();

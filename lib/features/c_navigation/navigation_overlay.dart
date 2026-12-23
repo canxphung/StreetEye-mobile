@@ -3,6 +3,7 @@ import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
 import '../../services/maps/map_models.dart';
 import '../../services/offline/offline_route_repository.dart';
+import '../../services/offline/streeteye_api.dart';
 import '../../services/radar/location_service.dart';
 import '../../services/radar/radar_models.dart';
 import '../../ui/theme/app_spacing.dart';
@@ -35,6 +36,7 @@ class NavigationOverlay extends StatelessWidget {
     required this.onEndTrip,
     this.onGoHomeFromArrival,
     this.onVotePostPass,
+    this.apiBaseUrl = StreetEyeApi.defaultBaseUrl,
   });
 
   final TripController trip;
@@ -44,6 +46,7 @@ class NavigationOverlay extends StatelessWidget {
   final VoidCallback onEndTrip;
   final VoidCallback? onGoHomeFromArrival;
   final void Function(HazardPoint hazard, VerificationResult result)? onVotePostPass;
+  final String apiBaseUrl;
 
   @override
   Widget build(BuildContext context) {
@@ -148,11 +151,19 @@ class NavigationOverlay extends StatelessWidget {
         'roadwork' => (AppIcons.construction, 'Công trình phía trước'),
         _ => (AppIcons.alert, 'Điểm nguy hiểm phía trước'),
       };
+      // C8 (`52:2589`): show approved evidence photo only below 10 km/h for rider safety.
+      final speedMps = trip.lastPosition?.speed;
+      final slowEnough = speedMps != null && speedMps < TripController.safePromptMaxSpeedMps;
+      final photos = slowEnough
+          ? hazard.livePhotoUrls(apiBaseUrl: apiBaseUrl, now: DateTime.now())
+          : const <String>[];
       return TurnBanner(
         icon: icon,
         distance: '$dist m',
         instruction: label,
         urgent: dist <= 20,
+        photo: photos.isNotEmpty ? NetworkImage(photos.first) : null,
+        photoHint: photos.isNotEmpty ? 'Ảnh minh họa' : null,
       );
     }
 

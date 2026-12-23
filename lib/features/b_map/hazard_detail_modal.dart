@@ -2,7 +2,12 @@ import 'package:material_ui/material_ui.dart';
 
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
+import '../../services/offline/streeteye_api.dart';
 import '../../services/radar/radar_models.dart';
+import '../../ui/theme/app_colors.dart';
+import '../../ui/theme/app_spacing.dart';
+import '../../ui/widgets/app_button.dart';
+import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/app_status_badge.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/hazard_detail_sheet.dart';
@@ -85,6 +90,7 @@ class HazardDetailModal extends StatefulWidget {
     this.accuracyM,
     this.previewOnly = false,
     this.isSampleRoute = false,
+    this.apiBaseUrl = StreetEyeApi.defaultBaseUrl,
     this.now,
   });
 
@@ -99,6 +105,7 @@ class HazardDetailModal extends StatefulWidget {
   /// C12–C14: hides vote buttons when previewing a pin on a C2 route.
   final bool previewOnly;
   final bool isSampleRoute;
+  final String apiBaseUrl;
   final DateTime Function()? now;
 
   @override
@@ -220,6 +227,8 @@ class _HazardDetailModalState extends State<HazardDetailModal> {
     final score = (h.confidenceScore ?? (copy.verified ? 0.8 : 0.3)).clamp(0.0, 1.0);
     final confidenceLabel = score >= 0.7 ? 'Cao' : (score >= 0.4 ? 'Vừa' : 'Thấp');
     final (updated, updatedSuffix) = _relativeUpdated(h.updatedAt ?? h.lastObservedAt);
+    final photoUrls = h.livePhotoUrls(apiBaseUrl: widget.apiBaseUrl, now: _now());
+    final photoProviders = [for (final url in photoUrls) NetworkImage(url)];
 
     return ListenableBuilder(
       listenable: widget.contributions,
@@ -238,6 +247,10 @@ class _HazardDetailModalState extends State<HazardDetailModal> {
               ? 'Dữ liệu minh họa · xem trước khi khởi hành'
               : 'Xem trước trên tuyến · xác thực sau khi đi qua',
           voteState: voteState,
+          photos: photoProviders,
+          onPhotoTap: photoUrls.isEmpty
+              ? null
+              : (index) => _openPhotoPreview(context, photoUrls[index], copy.title),
           confidenceLabel: confidenceLabel,
           confidence: score,
           confirmations: h.warningLabel == 'unverified' ? 'Chưa đủ' : 'Đã duyệt',
@@ -251,6 +264,47 @@ class _HazardDetailModalState extends State<HazardDetailModal> {
           onBackToMap: widget.previewOnly ? () => Navigator.of(context).pop() : null,
         );
       },
+    );
+  }
+
+  /// C18 (`56:156`): Full-screen preview of an approved evidence photo before riding.
+  void _openPhotoPreview(BuildContext context, String url, String title) {
+    showDialog<void>(
+      context: context,
+      barrierColor: AppColors.bgScrim.withValues(alpha: 0.9),
+      builder: (dialogContext) => Dialog(
+        backgroundColor: Colors.transparent,
+        insetPadding: const EdgeInsets.all(AppSpace.s16),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            ClipRRect(
+              borderRadius: BorderRadius.circular(AppRadius.lg),
+              child: AspectRatio(
+                aspectRatio: 4 / 3,
+                child: Image.network(
+                  url,
+                  fit: BoxFit.cover,
+                  errorBuilder: (_, _, _) => const ColoredBox(
+                    color: AppColors.bgCanvas,
+                    child: Center(
+                      child: AppIcon(AppIcons.image, size: 32, color: AppColors.textMuted),
+                    ),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: AppSpace.s12),
+            SizedBox(
+              width: double.infinity,
+              child: AppButton(
+                label: 'Quay lại chi tiết',
+                onPressed: () => Navigator.of(dialogContext).pop(),
+              ),
+            ),
+          ],
+        ),
+      ),
     );
   }
 

@@ -1,3 +1,55 @@
+/// Approved public evidence photo attached to a hazard (C8/C18).
+class PublicHazardPhoto {
+  const PublicHazardPhoto({
+    required this.reportId,
+    required this.photoNo,
+    required this.url,
+    this.mimeType,
+    this.caption,
+    this.urlExpiresAt,
+  });
+
+  final String reportId;
+  final int photoNo;
+  final String url;
+  final String? mimeType;
+  final String? caption;
+  final DateTime? urlExpiresAt;
+
+  /// Resolves a relative `/api/v1/evidence/...` path against [apiBaseUrl] and
+  /// returns null once expired.
+  String? liveUrl({required String apiBaseUrl, required DateTime now}) {
+    final exp = urlExpiresAt;
+    if (exp != null && !now.toUtc().isBefore(exp.toUtc())) return null;
+    if (url.isEmpty) return null;
+    if (url.startsWith('https://') || url.startsWith('http://')) return url;
+    return Uri.parse(apiBaseUrl).resolve(url).toString();
+  }
+
+  static List<PublicHazardPhoto> parseList(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <PublicHazardPhoto>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final reportId = item['report_id'];
+      final photoNo = item['photo_no'];
+      final url = item['url'];
+      if (reportId is! String || photoNo is! num || url is! String) continue;
+      out.add(PublicHazardPhoto(
+        reportId: reportId,
+        photoNo: photoNo.toInt(),
+        url: url,
+        mimeType: item['mime_type'] is String ? item['mime_type'] as String : null,
+        caption: item['caption'] is String ? item['caption'] as String : null,
+        urlExpiresAt: item['url_expires_at'] is String
+            ? DateTime.tryParse(item['url_expires_at'] as String)
+            : null,
+      ));
+    }
+    return out;
+  }
+}
+
 class HazardPoint {
   final String id;
   final String type; // e.g., "pothole", "roadwork", "flood", "unknown"
@@ -12,6 +64,7 @@ class HazardPoint {
   final double? confidenceScore;
   final DateTime? lastObservedAt;
   final DateTime? updatedAt;
+  final List<PublicHazardPhoto> photos;
 
   HazardPoint({
     required this.id,
@@ -27,7 +80,14 @@ class HazardPoint {
     this.confidenceScore,
     this.lastObservedAt,
     this.updatedAt,
+    this.photos = const [],
   });
+
+  /// Returns non-expired approved photo URLs resolved against [apiBaseUrl].
+  List<String> livePhotoUrls({required String apiBaseUrl, required DateTime now}) => [
+        for (final p in photos)
+          ?p.liveUrl(apiBaseUrl: apiBaseUrl, now: now),
+      ];
 
   factory HazardPoint.fromJson(Map<String, dynamic> json) {
     final loc = json['location'];
@@ -45,6 +105,7 @@ class HazardPoint {
       confidenceScore: (json['confidence_score'] as num?)?.toDouble(),
       lastObservedAt: DateTime.tryParse(json['last_observed_at'] ?? ''),
       updatedAt: DateTime.tryParse(json['updated_at'] ?? ''),
+      photos: PublicHazardPhoto.parseList(json['photos']),
     );
   }
 }

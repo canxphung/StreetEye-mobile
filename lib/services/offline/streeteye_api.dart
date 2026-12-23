@@ -335,20 +335,24 @@ class StreetEyeApi {
     );
   }
 
-  /// Sends a report or verification. [body] goes out exactly as given, so a
-  /// resend matches the first attempt. Non-2xx answers are returned, not thrown;
-  /// lost connections and timeouts throw.
-  Future<ContributionResponse> postContribution(String path, String body, String accessToken) async {
-    final response = await _client
-        .post(
-          _baseUrl.resolve(path),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $accessToken',
-          },
-          body: body,
-        )
-        .timeout(timeout);
+  /// Sends a report, verification, or E4 type correction. [body] goes out
+  /// byte for byte so a resend matches the first attempt. Non-2xx answers are
+  /// returned, not thrown; lost connections and timeouts throw.
+  Future<ContributionResponse> postContribution(
+    String path,
+    String body,
+    String accessToken, {
+    String method = 'POST',
+  }) async {
+    final uri = _baseUrl.resolve(path);
+    final headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $accessToken',
+    };
+    final http.Response response = switch (method.toUpperCase()) {
+      'PATCH' => await _client.patch(uri, headers: headers, body: body).timeout(timeout),
+      _ => await _client.post(uri, headers: headers, body: body).timeout(timeout),
+    };
     final parsed = ContributionResponse.from(response);
 
     String? clientEventId;
@@ -371,7 +375,7 @@ class StreetEyeApi {
 
     diagnostics?.record(DiagnosticEvent(
       timestamp: DateTime.now().toUtc(),
-      method: 'POST',
+      method: method.toUpperCase(),
       path: path,
       statusCode: parsed.statusCode,
       requestId: parsed.requestId,
@@ -382,6 +386,44 @@ class StreetEyeApi {
       errorCode: parsed.errorCode,
     ));
 
+    return parsed;
+  }
+
+  /// Uploads raw JPEG/PNG/WebP evidence photo bytes to `POST /api/v1/reports/{id}/photos`.
+  ///
+  /// Uses [idempotencyKey] (UUID) so resends never duplicate the photo row.
+  Future<ContributionResponse> uploadReportPhoto({
+    required String reportId,
+    required String idempotencyKey,
+    required String mimeType,
+    required List<int> bytes,
+    required String accessToken,
+  }) async {
+    final path = '/api/v1/reports/${Uri.encodeComponent(reportId)}/photos';
+    final response = await _client
+        .post(
+          _baseUrl.resolve(path),
+          headers: {
+            'Content-Type': mimeType,
+            'Idempotency-Key': idempotencyKey,
+            'Authorization': 'Bearer $accessToken',
+          },
+          body: bytes,
+        )
+        .timeout(timeout);
+    final parsed = ContributionResponse.from(response);
+    diagnostics?.record(DiagnosticEvent(
+      timestamp: DateTime.now().toUtc(),
+      method: 'POST',
+      path: path,
+      statusCode: parsed.statusCode,
+      requestId: parsed.requestId,
+      serverRevision: parsed.serverRevision,
+      reportId: reportId,
+      clientEventId: idempotencyKey,
+      replayed: parsed.replayed,
+      errorCode: parsed.errorCode,
+    ));
     return parsed;
   }
 

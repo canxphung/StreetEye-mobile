@@ -16,6 +16,7 @@ import '../../ui/widgets/app_chip.dart';
 import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/app_top_bar.dart';
+import '../a_access/email_otp_sheet.dart';
 import '../c_navigation/background_permission_dialog.dart';
 import '../c_navigation/destination_search_screen.dart';
 import '../c_navigation/navigation_overlay.dart';
@@ -216,14 +217,38 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
     );
   }
 
-  void _handleReloginHint() {
+  Future<void> _handleReloginHint() async {
+    final supabase = _deps.supabaseAuth;
+    if (supabase != null) {
+      final verified = await showEmailOtpSheet(
+        context,
+        client: SupabaseEmailOtpAdapter(supabase),
+        queuedCount: _deps.contributions.count(OutboxStatus.queued),
+        expectedOwnerId: _deps.contributions.activeUserId,
+        isLinkingGuest: supabase.userId != null && supabase.isAnonymous,
+      );
+      if (!mounted || verified == null) return;
+      final queued = _deps.contributions.count(OutboxStatus.queued);
+      await _deps.contributions.flush();
+      if (!mounted) return;
+      // A10 (`136:5362`): confirm sign-in and queued report flush.
+      showAppToast(
+        context,
+        type: AppToastType.saved,
+        title: 'Đã đăng nhập',
+        message: queued > 0
+            ? 'Báo cáo bạn bấm lúc nãy đã được gửi'
+            : 'Bạn đã sẵn sàng gửi báo cáo và xác thực',
+      );
+      return;
+    }
     unawaited(_deps.contributions.flush());
     if (!mounted) return;
     showAppToast(
       context,
       type: AppToastType.info,
       title: 'Đang kiểm tra lại phiên đăng nhập',
-      message: 'Đăng nhập email (A4–A10) sẽ nối ở Đợt 4.',
+      message: 'Cấu hình SUPABASE_URL và SUPABASE_PUBLISHABLE_KEY để đăng nhập email.',
     );
   }
 
@@ -253,6 +278,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         builder: (context) => TripReviewScreen(
           summary: summary,
           contributions: _deps.contributions,
+          permissions: _deps.permissions,
           onDone: () {
             if (bumpCount > 0) {
               unawaited(_deps.contributions.markTripReviewed(summary.tripId));
@@ -292,6 +318,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
         accuracyM: pos?.accuracy,
         previewOnly: isPreview,
         isSampleRoute: isSample,
+        apiBaseUrl: _deps.config.apiBaseUrl,
       ),
     );
   }
@@ -437,6 +464,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserv
                   onEndTrip: () => _endTrip(openReview: true),
                   onGoHomeFromArrival: () => _endTrip(openReview: false),
                   onVotePostPass: _votePostPass,
+                  apiBaseUrl: _deps.config.apiBaseUrl,
                 ),
             ],
           );

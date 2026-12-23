@@ -2,9 +2,11 @@ import 'dart:async';
 import 'dart:convert';
 import 'package:material_ui/material_ui.dart';
 import '../../services/auth/api_session.dart';
+import '../../services/auth/supabase_session_provider.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
 import '../../services/offline/streeteye_api.dart';
+import '../../services/radar/permissions_service.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_spacing.dart';
 import '../../ui/theme/app_text.dart';
@@ -14,6 +16,9 @@ import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/app_pill.dart';
 import '../../ui/widgets/app_toast.dart';
 import '../../ui/widgets/app_top_bar.dart';
+import '../a_access/email_otp_sheet.dart';
+import '../e_review/evidence_photo_screen.dart';
+import '../e_review/quick_reports_review_screen.dart';
 
 enum _ContributionFilter { all, queued, failed }
 
@@ -22,11 +27,13 @@ class _ServerReportState {
     required this.eligibility,
     required this.eligibleForAlert,
     this.hazardStatus,
+    this.classification,
   });
 
   final String eligibility;
   final bool eligibleForAlert;
   final String? hazardStatus;
+  final ReportClassification? classification;
 }
 
 /// F3 (`19:2481`) / F5 (`139:5790`): My contributions tab.
@@ -40,6 +47,8 @@ class ContributionsTabScreen extends StatefulWidget {
     required this.contributions,
     required this.sessions,
     required this.api,
+    this.supabaseAuth,
+    this.permissions = const DevicePermissionService(),
     this.onLoginPressed,
     DateTime Function()? now,
   }) : _now = now ?? DateTime.now;
@@ -47,6 +56,8 @@ class ContributionsTabScreen extends StatefulWidget {
   final ContributionRepository contributions;
   final SessionProvider sessions;
   final StreetEyeApi api;
+  final SupabaseSessionProvider? supabaseAuth;
+  final PermissionService permissions;
   final VoidCallback? onLoginPressed;
   final DateTime Function() _now;
 
@@ -110,6 +121,33 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
       widget.onLoginPressed!();
       return;
     }
+    final supabase = widget.supabaseAuth;
+    if (supabase != null) {
+      final verified = await showEmailOtpSheet(
+        context,
+        client: SupabaseEmailOtpAdapter(supabase),
+        queuedCount: widget.contributions.count(OutboxStatus.queued),
+        expectedOwnerId: widget.contributions.activeUserId,
+        isLinkingGuest: supabase.userId != null && supabase.isAnonymous,
+      );
+      if (!mounted || verified == null) return;
+      setState(() {
+        _signedIn = true;
+        _sessionChecked = true;
+      });
+      final queued = widget.contributions.count(OutboxStatus.queued);
+      await widget.contributions.flush();
+      if (!mounted) return;
+      showAppToast(
+        context,
+        type: AppToastType.saved,
+        title: 'Đã đăng nhập',
+        message: queued > 0
+            ? 'Báo cáo bạn bấm lúc nãy đã được gửi'
+            : 'Đã sẵn sàng gửi và theo dõi đóng góp của bạn',
+      );
+      return;
+    }
     final session = await widget.sessions.current(refresh: true);
     if (!mounted) return;
     if (session != null) {
@@ -123,8 +161,8 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
     showAppToast(
       context,
       type: AppToastType.info,
-      title: 'Chưa có phiên đăng nhập',
-      message: 'Đăng nhập email (A4–A10) sẽ nối ở Đợt 4.',
+      title: 'Chưa cấu hình đăng nhập',
+      message: 'Kiểm tra SUPABASE_URL và SUPABASE_PUBLISHABLE_KEY.',
     );
   }
 
@@ -148,7 +186,9 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
       var unauthorized = false;
       var failedCount = 0;
       for (final item in widget.contributions.items) {
-        if (item.isVerification || item.status != OutboxStatus.sent) continue;
+        if (item.isVerification || item.isTypeCorrection || item.status != OutboxStatus.sent) {
+          continue;
+        }
         final receipt = ReportReceipt.tryParse(item.result, expectedClientEventId: item.id);
         if (receipt == null) continue;
         try {
@@ -195,6 +235,7 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
       eligibility: (receipt['eligibility'] as String?) ?? 'unknown',
       eligibleForAlert: receipt['eligible_for_alert'] == true,
       hazardStatus: hazardStatus,
+      classification: ReportClassification.tryParse(body['classification']),
     );
   }
 
@@ -302,7 +343,10 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
   }
 
   Widget _buildListF3() {
-    final allItems = widget.contributions.items.reversed.toList();
+    final allItems = [
+      for (final i in widget.contributions.items.reversed)
+        if (!i.isTypeCorrection) i,
+    ];
     final queuedItems = [for (final i in allItems) if (i.status == OutboxStatus.queued) i];
     final failedItems = [for (final i in allItems) if (i.status == OutboxStatus.rejected) i];
 
@@ -466,12 +510,27 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
 
   Widget _buildItemCard(OutboxItem item) {
     final meta = _decodePayload(item.payload);
-    final visual = _visualForItem(item, meta);
+    final receipt = !item.isVerification && item.status == OutboxStatus.sent
+        ? ReportReceipt.tryParse(item.result, expectedClientEventId: item.id)
+        : null;
+    final server = _serverStates[item.id];
+    final localEdit =
+        receipt != null ? widget.contributions.latestTypeCorrectionForReport(receipt.reportId) : null;
+    final effectiveType = server?.classification?.hazardType ??
+        (localEdit?.status == OutboxStatus.sent
+            ? (_decodePayload(localEdit!.payload)['hazard_type'] as String?)
+            : null) ??
+        (meta['hazard_type'] as String?);
+    final visual = _visualForItem(item, meta, overrideType: effectiveType);
     final statusBadge = _statusBadgeFor(item);
     final timeLabel = _formatTimestamp(item.createdAt, widget._now());
     final subtitleText = item.status == OutboxStatus.rejected && item.result != null
         ? '$timeLabel · ${item.result}'
         : timeLabel;
+    final canEditType = receipt != null &&
+        effectiveType == 'unknown' &&
+        (server?.classification == null || server!.classification!.canEditAt(widget._now()));
+    final photoCount = receipt != null ? widget.contributions.photosForReport(receipt.reportId).length : 0;
 
     return Container(
       padding: const EdgeInsets.all(AppSpace.s12),
@@ -479,56 +538,107 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
         color: AppColors.bgSurface,
         borderRadius: BorderRadius.circular(AppRadius.lg),
       ),
-      child: Row(
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          Container(
-            width: 40,
-            height: 40,
-            alignment: Alignment.center,
-            decoration: BoxDecoration(
-              color: visual.color,
-              shape: BoxShape.circle,
-            ),
-            child: AppIcon(visual.icon, size: 20, color: AppColors.textOnColor),
-          ),
-          const SizedBox(width: AppSpace.s12),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(
-                  visual.title,
-                  style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
+          Row(
+            children: [
+              Container(
+                width: 40,
+                height: 40,
+                alignment: Alignment.center,
+                decoration: BoxDecoration(
+                  color: visual.color,
+                  shape: BoxShape.circle,
                 ),
-                const SizedBox(height: 6),
-                Wrap(
-                  spacing: AppSpace.s8,
-                  runSpacing: 4,
-                  crossAxisAlignment: WrapCrossAlignment.center,
+                child: AppIcon(visual.icon, size: 20, color: AppColors.textOnColor),
+              ),
+              const SizedBox(width: AppSpace.s12),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
                   children: [
                     Text(
-                      subtitleText,
-                      style: AppText.caption.copyWith(color: AppColors.textSecondary),
+                      visual.title,
+                      style: AppText.bodyStrong.copyWith(color: AppColors.textPrimary),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
                     ),
-                    AppPill(
-                      label: statusBadge.label,
-                      icon: statusBadge.icon,
-                      color: statusBadge.color,
-                      background: statusBadge.background,
+                    const SizedBox(height: 6),
+                    Wrap(
+                      spacing: AppSpace.s8,
+                      runSpacing: 4,
+                      crossAxisAlignment: WrapCrossAlignment.center,
+                      children: [
+                        Text(
+                          subtitleText,
+                          style: AppText.caption.copyWith(color: AppColors.textSecondary),
+                        ),
+                        AppPill(
+                          label: statusBadge.label,
+                          icon: statusBadge.icon,
+                          color: statusBadge.color,
+                          background: statusBadge.background,
+                        ),
+                      ],
                     ),
                   ],
                 ),
+              ),
+            ],
+          ),
+          if (receipt != null) ...[
+            const SizedBox(height: AppSpace.s8),
+            Wrap(
+              spacing: AppSpace.s8,
+              runSpacing: AppSpace.s8,
+              children: [
+                AppButton(
+                  label: photoCount > 0 ? 'Ảnh ($photoCount)' : 'Thêm ảnh',
+                  height: 40,
+                  icon: AppIcons.camera,
+                  variant: AppButtonVariant.secondary,
+                  onPressed: () => Navigator.of(context).push<void>(
+                    MaterialPageRoute(
+                      builder: (_) => EvidencePhotoScreen(
+                        reportId: receipt.reportId,
+                        hazardType: effectiveType ?? 'unknown',
+                        reportedAt: item.createdAt,
+                        contributions: widget.contributions,
+                        permissions: widget.permissions,
+                      ),
+                    ),
+                  ),
+                ),
+                if (canEditType)
+                  AppButton(
+                    label: 'Sửa loại',
+                    height: 40,
+                    icon: AppIcons.flag,
+                    variant: AppButtonVariant.secondary,
+                    onPressed: () => Navigator.of(context).push<void>(
+                      MaterialPageRoute(
+                        builder: (_) => QuickReportsReviewScreen(
+                          contributions: widget.contributions,
+                          reportIds: [receipt.reportId],
+                          now: widget._now,
+                        ),
+                      ),
+                    ),
+                  ),
               ],
             ),
-          ),
+          ],
         ],
       ),
     );
   }
 
-  _ItemVisual _visualForItem(OutboxItem item, Map<String, Object?> meta) {
+  _ItemVisual _visualForItem(
+    OutboxItem item,
+    Map<String, Object?> meta, {
+    String? overrideType,
+  }) {
     if (item.isVerification) {
       final result = meta['result'];
       final suffix = result == 'cleared' ? 'Đã hết' : 'Vẫn còn';
@@ -538,7 +648,7 @@ class _ContributionsTabScreenState extends State<ContributionsTabScreen> {
         color: AppColors.brandPrimary,
       );
     }
-    final type = meta['hazard_type'] as String?;
+    final type = overrideType ?? (meta['hazard_type'] as String?);
     final source = meta['source'] as String?;
     final sourceSuffix = switch (source) {
       'sensor_confirmed' => ' · Tự phát hiện',

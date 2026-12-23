@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'dart:convert';
+import 'dart:io';
 import 'dart:math' as math;
 import 'package:flutter/foundation.dart';
 import '../auth/api_session.dart';
@@ -20,7 +22,11 @@ class ContributionRepository extends ChangeNotifier {
     this.dataMode = 'demo',
     this.retryDelays = defaultRetryDelays,
     DateTime Function()? now,
-  }) : _now = now ?? DateTime.now;
+    Future<Uint8List> Function(String path)? readFileBytes,
+  })  : _now = now ?? DateTime.now,
+        _readFileBytes = readFileBytes ?? ((path) => File(path).readAsBytes());
+
+  static const maxPhotoBytes = 2 * 1024 * 1024;
 
   static const defaultRetryDelays = [
     Duration(seconds: 15),
@@ -38,10 +44,13 @@ class ContributionRepository extends ChangeNotifier {
   final String dataMode;
   final List<Duration> retryDelays;
   final DateTime Function() _now;
+  final Future<Uint8List> Function(String path) _readFileBytes;
 
   List<BumpCandidate> _bumps = const [];
   List<OutboxItem> _items = const [];
   List<TripRecord> _trips = const [];
+  List<PhotoOutboxItem> _photos = const [];
+  final Set<String> _uploadingPhotoIds = {};
   Future<void>? _flushing;
   bool _flushAgain = false;
   bool _waitingForLogin = false;
@@ -63,6 +72,27 @@ class ContributionRepository extends ChangeNotifier {
 
   /// Completed local trips for F1/F2, newest first.
   List<TripRecord> get trips => _trips;
+
+  /// Evidence photo upload items (E2/E3).
+  List<PhotoOutboxItem> get photos => _photos;
+
+  List<PhotoOutboxItem> photosForReport(String reportId) =>
+      [for (final p in _photos) if (p.reportId == reportId) p];
+
+  bool isUploadingPhoto(String id) => _uploadingPhotoIds.contains(id);
+
+  /// Latest E4 `PATCH /api/v1/reports/{reportId}` item if one was queued/sent.
+  OutboxItem? latestTypeCorrectionForReport(String reportId) {
+    final targetPath = '/api/v1/reports/${Uri.encodeComponent(reportId)}';
+    OutboxItem? latest;
+    for (final item in _items) {
+      if (!item.isTypeCorrection || item.path != targetPath) continue;
+      if (latest == null || !item.createdAt.isBefore(latest.createdAt)) {
+        latest = item;
+      }
+    }
+    return latest;
+  }
 
   /// Everything in the outbox, including recently sent and rejected items.
   List<OutboxItem> get items => _items;
@@ -158,9 +188,36 @@ class ContributionRepository extends ChangeNotifier {
     await _reload();
   }
 
-  /// Queues a Quick Flag or verification built with [Contribution].
+  /// Queues a Quick Flag, verification, or E4 type correction built with [Contribution].
   Future<void> enqueue(OutboxItem item) async {
     await _store.enqueue(item, _now());
+    await _reload();
+    await flush();
+  }
+
+  /// Queues an evidence photo (E2/E3) for [reportId] and triggers background upload.
+  Future<PhotoOutboxItem> enqueuePhoto({
+    required String reportId,
+    required String localPath,
+    required String mimeType,
+    String? id,
+  }) async {
+    final item = PhotoOutboxItem(
+      id: id ?? newEventId(),
+      reportId: reportId,
+      localPath: localPath,
+      mimeType: mimeType,
+      createdAt: _now().toUtc(),
+    );
+    await _store.addPhoto(item, _now());
+    await _reload();
+    await flush();
+    return item;
+  }
+
+  /// Resets a failed evidence photo back to queued and tries uploading again.
+  Future<void> retryPhoto(String id) async {
+    await _store.resetPhotoForRetry(id, _now());
     await _reload();
     await flush();
   }
@@ -186,6 +243,9 @@ class ContributionRepository extends ChangeNotifier {
       do {
         _flushAgain = false;
         await _sendQueued();
+        if (!_disposed && _retryTimer == null && !_waitingForLogin) {
+          await _sendQueuedPhotos();
+        }
       } while (_flushAgain && !_disposed && _retryTimer == null && !_waitingForLogin);
     } on Exception catch (e) {
       _lastError = e;
@@ -249,6 +309,91 @@ class ContributionRepository extends ChangeNotifier {
     }
   }
 
+  Future<void> _sendQueuedPhotos() async {
+    final session = await _sessions.current();
+    if (session == null) {
+      _waitingForLogin = true;
+      return;
+    }
+    for (final photo in await _store.sendablePhotos(session.userId)) {
+      if (_disposed) return;
+      if (!await _store.claimPhoto(photo.id, session.userId, _now())) continue;
+
+      Uint8List bytes;
+      try {
+        bytes = await _readFileBytes(photo.localPath);
+      } on Exception {
+        await _store.markPhotoFailed(photo.id, 'FILE_UNREADABLE', _now());
+        await _reload();
+        continue;
+      }
+      if (bytes.isEmpty || bytes.length > maxPhotoBytes) {
+        await _store.markPhotoFailed(photo.id, 'PHOTO_TOO_LARGE', _now());
+        await _reload();
+        continue;
+      }
+
+      _uploadingPhotoIds.add(photo.id);
+      _changed();
+      ContributionResponse response;
+      try {
+        await _store.recordPhotoAttempt(photo.id, _now());
+        response = await _api.uploadReportPhoto(
+          reportId: photo.reportId,
+          idempotencyKey: photo.id,
+          mimeType: photo.mimeType,
+          bytes: bytes,
+          accessToken: session.accessToken,
+        );
+      } on Exception catch (e) {
+        _uploadingPhotoIds.remove(photo.id);
+        _scheduleRetry(e, null);
+        return;
+      } finally {
+        _uploadingPhotoIds.remove(photo.id);
+      }
+
+      if (response.statusCode == 401) {
+        _waitingForLogin = true;
+        _changed();
+        return;
+      }
+      if (response.accepted) {
+        var photoNo = 1;
+        var modStatus = 'pending';
+        try {
+          final decoded = jsonDecode(response.body);
+          if (decoded is Map) {
+            if (decoded['photo_no'] is num) photoNo = (decoded['photo_no'] as num).toInt();
+            if (decoded['moderation_status'] is String) {
+              modStatus = decoded['moderation_status'] as String;
+            }
+          }
+        } on FormatException {
+          // Keep defaults for accepted response.
+        }
+        await _store.markPhotoSent(
+          photo.id,
+          photoNo: photoNo,
+          moderationStatus: modStatus,
+          now: _now(),
+        );
+      } else if (response.canRetry) {
+        _scheduleRetry(ApiException(response.statusCode), response.retryAfter);
+        return;
+      } else {
+        await _store.markPhotoFailed(
+          photo.id,
+          response.errorCode ?? 'HTTP ${response.statusCode}',
+          _now(),
+        );
+      }
+      _failures = 0;
+      _lastError = null;
+      await _reload();
+    }
+  }
+
   /// Controlled idempotency replay for T05 verification: resends the exact
   /// stored payload of [id] under its original owner account without altering
   /// the outbox row's payload or creating a new UUID.
@@ -266,14 +411,24 @@ class ContributionRepository extends ChangeNotifier {
       _changed();
       return null;
     }
-    return _api.postContribution(item.path, item.payload, session.accessToken);
+    return _api.postContribution(
+      item.path,
+      item.payload,
+      session.accessToken,
+      method: item.method,
+    );
   }
 
   /// Returns null when the request did not get an answer; a retry is then scheduled.
   Future<ContributionResponse?> _attempt(OutboxItem item, ApiSession session) async {
     await _store.recordAttempt(item.id, _now());
     try {
-      return await _api.postContribution(item.path, item.payload, session.accessToken);
+      return await _api.postContribution(
+        item.path,
+        item.payload,
+        session.accessToken,
+        method: item.method,
+      );
     } on Exception catch (e) {
       // The server may have stored the item before the connection dropped.
       // The resend carries the same id and payload, so it gets the same receipt.
@@ -299,10 +454,12 @@ class ContributionRepository extends ChangeNotifier {
     final bumps = await _store.candidates();
     final items = await _store.items();
     final trips = await _store.trips();
+    final photos = await _store.photos();
     if (_disposed) return;
     _bumps = bumps;
     _items = items;
     _trips = trips;
+    _photos = photos;
     _changed();
   }
 

@@ -1,6 +1,7 @@
 import 'package:material_ui/material_ui.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
+import '../../services/radar/permissions_service.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_spacing.dart';
 import '../../ui/theme/app_text.dart';
@@ -11,6 +12,8 @@ import '../../ui/widgets/app_pill.dart';
 import '../../ui/widgets/app_top_bar.dart';
 import '../../ui/widgets/bump_card.dart';
 import '../c_navigation/trip_controller.dart';
+import 'evidence_photo_screen.dart';
+import 'quick_reports_review_screen.dart';
 
 /// E1: Post-ride review screen showing bumps recorded strictly in [summary]'s trip.
 ///
@@ -21,11 +24,13 @@ class TripReviewScreen extends StatefulWidget {
     required this.summary,
     required this.contributions,
     required this.onDone,
+    this.permissions = const DevicePermissionService(),
   });
 
   final TripSummary summary;
   final ContributionRepository contributions;
   final VoidCallback onDone;
+  final PermissionService permissions;
 
   @override
   State<TripReviewScreen> createState() => _TripReviewScreenState();
@@ -163,8 +168,51 @@ class _TripReviewScreenState extends State<TripReviewScreen> {
                           onConfirm: _busyIds.contains(bump.id) ? null : () => _confirm(bump),
                           onSkip: _busyIds.contains(bump.id) ? null : () => _skip(bump),
                         ),
+                        if (_sentReceiptFor(bump) case final receipt?) ...[
+                          const SizedBox(height: AppSpace.s8),
+                          Align(
+                            alignment: Alignment.centerLeft,
+                            child: AppButton(
+                              label: 'Thêm ảnh chứng cứ',
+                              height: 44,
+                              icon: AppIcons.camera,
+                              variant: AppButtonVariant.secondary,
+                              onPressed: () => Navigator.of(context).push<void>(
+                                MaterialPageRoute(
+                                  builder: (_) => EvidencePhotoScreen(
+                                    reportId: receipt.reportId,
+                                    hazardType: 'pothole',
+                                    reportedAt: bump.observedAt,
+                                    contributions: widget.contributions,
+                                    permissions: widget.permissions,
+                                  ),
+                                ),
+                              ),
+                            ),
+                          ),
+                        ],
                         const SizedBox(height: AppSpace.s12),
                       ],
+                    ],
+                    if (_hasQuickReportsToReview()) ...[
+                      const SizedBox(height: AppSpace.s8),
+                      SizedBox(
+                        width: double.infinity,
+                        child: AppButton(
+                          label: 'Xem lại báo cáo nhanh',
+                          height: 44,
+                          icon: AppIcons.flag,
+                          variant: AppButtonVariant.secondary,
+                          onPressed: () => Navigator.of(context).push<void>(
+                            MaterialPageRoute(
+                              builder: (_) => QuickReportsReviewScreen(
+                                contributions: widget.contributions,
+                                draftBumps: [for (final b in _tripBumps) if (b.peakG <= 0) b],
+                              ),
+                            ),
+                          ),
+                        ),
+                      ),
                     ],
                   ],
                 ),
@@ -192,6 +240,25 @@ class _TripReviewScreenState extends State<TripReviewScreen> {
           );
         },
       ),
+    );
+  }
+
+  ReportReceipt? _sentReceiptFor(BumpCandidate bump) {
+    if (_states[bump.id] != BumpCardState.sent) return null;
+    final item = widget.contributions.itemById(bump.id);
+    if (item == null || item.status != OutboxStatus.sent) return null;
+    return ReportReceipt.tryParse(item.result, expectedClientEventId: bump.id);
+  }
+
+  bool _hasQuickReportsToReview() {
+    if (_tripBumps.any((b) => b.peakG <= 0)) return true;
+    return widget.contributions.items.any(
+      (i) =>
+          !i.isVerification &&
+          !i.isTypeCorrection &&
+          i.status == OutboxStatus.sent &&
+          i.payload.contains('"hazard_type":"unknown"') &&
+          !i.createdAt.isBefore(widget.summary.startedAt),
     );
   }
 

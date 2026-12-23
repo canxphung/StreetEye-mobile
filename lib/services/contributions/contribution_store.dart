@@ -27,7 +27,7 @@ class ContributionStore {
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
         options: OpenDatabaseOptions(
-          version: 3,
+          version: 4,
           // sqflite shares one connection per path by default, so closing a
           // disposed store would also close the one that replaced it.
           singleInstance: false,
@@ -50,6 +50,7 @@ class ContributionStore {
                 path TEXT NOT NULL,
                 payload TEXT NOT NULL,
                 created_at INTEGER NOT NULL,
+                method TEXT NOT NULL DEFAULT 'POST',
                 status TEXT NOT NULL,
                 owner TEXT,
                 attempts INTEGER NOT NULL,
@@ -67,6 +68,21 @@ class ContributionStore {
                 bump_count INTEGER NOT NULL,
                 reviewed INTEGER NOT NULL DEFAULT 0
               )''');
+            await db.execute('''
+              CREATE TABLE photo_outbox(
+                id TEXT PRIMARY KEY,
+                report_id TEXT NOT NULL,
+                local_path TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                status TEXT NOT NULL,
+                owner TEXT,
+                attempts INTEGER NOT NULL,
+                photo_no INTEGER,
+                moderation_status TEXT,
+                error_code TEXT,
+                created_at INTEGER NOT NULL,
+                updated_at INTEGER NOT NULL
+              )''');
           },
           onUpgrade: (db, oldVersion, newVersion) async {
             if (oldVersion < 2) {
@@ -83,6 +99,26 @@ class ContributionStore {
                   distance_m REAL NOT NULL,
                   bump_count INTEGER NOT NULL,
                   reviewed INTEGER NOT NULL DEFAULT 0
+                )''');
+            }
+            if (oldVersion < 4) {
+              await db.execute(
+                "ALTER TABLE outbox ADD COLUMN method TEXT NOT NULL DEFAULT 'POST'",
+              );
+              await db.execute('''
+                CREATE TABLE IF NOT EXISTS photo_outbox(
+                  id TEXT PRIMARY KEY,
+                  report_id TEXT NOT NULL,
+                  local_path TEXT NOT NULL,
+                  mime_type TEXT NOT NULL,
+                  status TEXT NOT NULL,
+                  owner TEXT,
+                  attempts INTEGER NOT NULL,
+                  photo_no INTEGER,
+                  moderation_status TEXT,
+                  error_code TEXT,
+                  created_at INTEGER NOT NULL,
+                  updated_at INTEGER NOT NULL
                 )''');
             }
           },
@@ -212,6 +248,97 @@ class ContributionStore {
   Future<void> markTripReviewed(String id) async {
     final db = await _open();
     await db.update('trips', {'reviewed': 1}, where: 'id = ?', whereArgs: [id]);
+  }
+
+  Future<void> addPhoto(PhotoOutboxItem photo, DateTime now) async {
+    final db = await _open();
+    await db.insert('photo_outbox', photo.toRow(now), conflictAlgorithm: ConflictAlgorithm.ignore);
+  }
+
+  Future<List<PhotoOutboxItem>> photos() async {
+    final db = await _open();
+    final rows = await db.query('photo_outbox', orderBy: 'created_at, id');
+    return rows.map(PhotoOutboxItem.fromRow).toList();
+  }
+
+  Future<List<PhotoOutboxItem>> sendablePhotos(String owner) async {
+    final db = await _open();
+    final rows = await db.query(
+      'photo_outbox',
+      where: "status = 'queued' AND (owner IS NULL OR owner = ?)",
+      whereArgs: [owner],
+      orderBy: 'created_at, id',
+    );
+    return rows.map(PhotoOutboxItem.fromRow).toList();
+  }
+
+  Future<bool> claimPhoto(String id, String owner, DateTime now) async {
+    final db = await _open();
+    await db.update(
+      'photo_outbox',
+      {'owner': owner, 'updated_at': now.millisecondsSinceEpoch},
+      where: 'id = ? AND owner IS NULL',
+      whereArgs: [id],
+    );
+    final rows = await db.query('photo_outbox', columns: ['owner'], where: 'id = ?', whereArgs: [id]);
+    return rows.isNotEmpty && rows.single['owner'] == owner;
+  }
+
+  Future<void> recordPhotoAttempt(String id, DateTime now) async {
+    final db = await _open();
+    await db.rawUpdate(
+      'UPDATE photo_outbox SET attempts = attempts + 1, updated_at = ? WHERE id = ?',
+      [now.millisecondsSinceEpoch, id],
+    );
+  }
+
+  Future<void> markPhotoSent(
+    String id, {
+    required int photoNo,
+    required String moderationStatus,
+    required DateTime now,
+  }) async {
+    final db = await _open();
+    await db.update(
+      'photo_outbox',
+      {
+        'status': PhotoOutboxStatus.sent.name,
+        'photo_no': photoNo,
+        'moderation_status': moderationStatus,
+        'error_code': null,
+        'updated_at': now.millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> markPhotoFailed(String id, String errorCode, DateTime now) async {
+    final db = await _open();
+    await db.update(
+      'photo_outbox',
+      {
+        'status': PhotoOutboxStatus.failed.name,
+        'error_code': errorCode,
+        'updated_at': now.millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
+  }
+
+  Future<void> resetPhotoForRetry(String id, DateTime now) async {
+    final db = await _open();
+    await db.update(
+      'photo_outbox',
+      {
+        'status': PhotoOutboxStatus.queued.name,
+        'error_code': null,
+        'updated_at': now.millisecondsSinceEpoch,
+      },
+      where: 'id = ?',
+      whereArgs: [id],
+    );
   }
 
   Future<void> prune(DateTime now) async {

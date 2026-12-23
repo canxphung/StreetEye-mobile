@@ -44,6 +44,7 @@ class ExperimentalConfig {
     this.routeCorridorM = 50,
     this.quickFlagTimeoutSeconds = 4,
     this.verificationTimeoutSeconds = 5,
+    this.reportTypeEditWindowSeconds = 1800,
   });
 
   factory ExperimentalConfig.fromJson(Map<String, dynamic> json) => ExperimentalConfig(
@@ -52,6 +53,8 @@ class ExperimentalConfig {
         routeCorridorM: (json['route_corridor_m'] as num).toDouble(),
         quickFlagTimeoutSeconds: (json['quick_flag_timeout_seconds'] as num).toInt(),
         verificationTimeoutSeconds: (json['verification_timeout_seconds'] as num).toInt(),
+        reportTypeEditWindowSeconds:
+            (json['report_type_edit_window_seconds'] as num?)?.toInt() ?? 1800,
       );
 
   final double maxAccuracyM;
@@ -59,6 +62,7 @@ class ExperimentalConfig {
   final double routeCorridorM;
   final int quickFlagTimeoutSeconds;
   final int verificationTimeoutSeconds;
+  final int reportTypeEditWindowSeconds;
 }
 
 /// Optional coverage polygon ring returned by `/config` when P5 enables C17.

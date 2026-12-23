@@ -61,6 +61,8 @@ class _MainShellScreenState extends State<MainShellScreen> {
                 contributions: deps.contributions,
                 sessions: deps.sessionProvider,
                 api: deps.adminApi,
+                supabaseAuth: deps.supabaseAuth,
+                permissions: deps.permissions,
               ),
               MeTabScreen(dependencies: deps),
             ],
