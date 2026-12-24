@@ -44,6 +44,7 @@ class ExperimentalConfig {
     this.routeCorridorM = 50,
     this.quickFlagTimeoutSeconds = 4,
     this.verificationTimeoutSeconds = 5,
+    this.reportTypeEditWindowSeconds = 1800,
   });
 
   factory ExperimentalConfig.fromJson(Map<String, dynamic> json) => ExperimentalConfig(
@@ -52,6 +53,8 @@ class ExperimentalConfig {
         routeCorridorM: (json['route_corridor_m'] as num).toDouble(),
         quickFlagTimeoutSeconds: (json['quick_flag_timeout_seconds'] as num).toInt(),
         verificationTimeoutSeconds: (json['verification_timeout_seconds'] as num).toInt(),
+        reportTypeEditWindowSeconds:
+            (json['report_type_edit_window_seconds'] as num?)?.toInt() ?? 1800,
       );
 
   final double maxAccuracyM;
@@ -59,6 +62,50 @@ class ExperimentalConfig {
   final double routeCorridorM;
   final int quickFlagTimeoutSeconds;
   final int verificationTimeoutSeconds;
+  final int reportTypeEditWindowSeconds;
+}
+
+/// Optional coverage polygon ring returned by `/config` when P5 enables C17.
+class CoverageRegion {
+  const CoverageRegion({required this.key, required this.ring});
+
+  /// `[longitude, latitude]` vertices of the outer ring.
+  final String key;
+  final List<List<double>> ring;
+
+  bool contains(double lat, double lng) {
+    if (ring.length < 3) return false;
+    var inside = false;
+    for (var i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+      final xi = ring[i][0], yi = ring[i][1];
+      final xj = ring[j][0], yj = ring[j][1];
+      final intersects = ((yi > lat) != (yj > lat)) &&
+          (lng < (xj - xi) * (lat - yi) / ((yj - yi) == 0 ? 1e-12 : (yj - yi)) + xi);
+      if (intersects) inside = !inside;
+    }
+    return inside;
+  }
+
+  static List<CoverageRegion> parseList(Object? raw) {
+    if (raw is! List) return const [];
+    final out = <CoverageRegion>[];
+    for (final item in raw) {
+      if (item is! Map) continue;
+      final boundary = item['boundary'];
+      final coords = boundary is Map ? boundary['coordinates'] : null;
+      if (coords is List && coords.isNotEmpty && coords.first is List) {
+        final ring = <List<double>>[
+          for (final pt in coords.first as List)
+            if (pt is List && pt.length >= 2)
+              [(pt[0] as num).toDouble(), (pt[1] as num).toDouble()],
+        ];
+        if (ring.length >= 3) {
+          out.add(CoverageRegion(key: (item['key'] ?? '').toString(), ring: ring));
+        }
+      }
+    }
+    return out;
+  }
 }
 
 /// Payload of `GET /api/v1/config`.
@@ -69,6 +116,7 @@ class ClientConfig {
     this.confidencePolicyStatus = 'draft',
     this.limits = const RouteLimits(),
     this.experimental = const ExperimentalConfig(),
+    this.coverageRegions = const [],
   });
 
   factory ClientConfig.fromJson(Object? payload) {
@@ -80,6 +128,7 @@ class ClientConfig {
         confidencePolicyStatus: json['confidence_policy_status'] as String,
         limits: RouteLimits.fromJson(json['limits'] as Map<String, dynamic>),
         experimental: ExperimentalConfig.fromJson(json['experimental'] as Map<String, dynamic>),
+        coverageRegions: CoverageRegion.parseList(json['coverage_regions']),
       );
     } on TypeError catch (e) {
       throw FormatException('Unexpected config format: $e');
@@ -93,6 +142,13 @@ class ClientConfig {
   final String confidencePolicyStatus;
   final RouteLimits limits;
   final ExperimentalConfig experimental;
+  final List<CoverageRegion> coverageRegions;
+
+  /// Returns false only when coverage polygons are configured and the point lies outside all.
+  bool isPointCovered(double lat, double lng) {
+    if (coverageRegions.isEmpty) return true;
+    return coverageRegions.any((r) => r.contains(lat, lng));
+  }
 }
 
 /// Body of `POST /api/v1/route-snapshots`. The route itself comes from the map (P1).
@@ -189,6 +245,7 @@ class RouteSnapshot {
     required this.expiresAt,
     required this.hazards,
     required this.turnCues,
+    this.covered,
   });
 
   /// Original payload, stored as is so the cache never loses a field.
@@ -199,6 +256,9 @@ class RouteSnapshot {
   final DateTime expiresAt;
   final List<HazardPoint> hazards;
   final List<TurnCuePoint> turnCues;
+
+  /// Optional coverage flag for C17 once the backend includes it in snapshots.
+  final bool? covered;
 
   bool isFor(RouteRequest request) =>
       routeRevision == request.routeRevision && dataMode == request.dataMode;
@@ -222,6 +282,7 @@ class RouteSnapshot {
           for (final c in json['turn_cues'] as List)
             TurnCuePoint.fromJson(c as Map<String, dynamic>),
         ],
+        covered: json['covered'] is bool ? json['covered'] as bool : null,
       );
     } on TypeError catch (e) {
       throw FormatException('Unexpected snapshot format: $e');

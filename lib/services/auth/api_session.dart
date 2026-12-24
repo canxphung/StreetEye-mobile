@@ -2,10 +2,17 @@ import 'dart:convert';
 
 /// The signed-in Supabase user, as needed to call write endpoints.
 class ApiSession {
-  const ApiSession({required this.userId, required this.accessToken});
+  const ApiSession({
+    required this.userId,
+    required this.accessToken,
+    this.email,
+    this.isAnonymous = false,
+  });
 
   final String userId;
   final String accessToken;
+  final String? email;
+  final bool isAnonymous;
 }
 
 /// Supplies the current session. The real one should wrap Supabase Auth

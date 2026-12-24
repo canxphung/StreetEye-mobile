@@ -92,7 +92,170 @@ class BumpCandidate {
       };
 }
 
+/// Local summary of a completed trip saved for the Trips tab (F1/F2).
+///
+/// Stored strictly on-device and never uploaded to the server.
+class TripRecord {
+  const TripRecord({
+    required this.id,
+    required this.destinationName,
+    required this.routeSource,
+    required this.startedAt,
+    required this.endedAt,
+    required this.distanceMeters,
+    required this.bumpCount,
+    this.reviewed = false,
+  });
+
+  factory TripRecord.fromRow(Map<String, Object?> row) => TripRecord(
+        id: row['id'] as String,
+        destinationName: row['destination_name'] as String,
+        routeSource: row['route_source'] as String,
+        startedAt: DateTime.fromMillisecondsSinceEpoch(row['started_at'] as int, isUtc: true),
+        endedAt: DateTime.fromMillisecondsSinceEpoch(row['ended_at'] as int, isUtc: true),
+        distanceMeters: (row['distance_m'] as num).toDouble(),
+        bumpCount: row['bump_count'] as int,
+        reviewed: (row['reviewed'] as int) != 0,
+      );
+
+  final String id;
+  final String destinationName;
+  final String routeSource;
+  final DateTime startedAt;
+  final DateTime endedAt;
+  final double distanceMeters;
+  final int bumpCount;
+  final bool reviewed;
+
+  Duration get duration {
+    final diff = endedAt.difference(startedAt);
+    return diff.isNegative ? Duration.zero : diff;
+  }
+
+  Map<String, Object?> toRow() => {
+        'id': id,
+        'destination_name': destinationName,
+        'route_source': routeSource,
+        'started_at': startedAt.millisecondsSinceEpoch,
+        'ended_at': endedAt.millisecondsSinceEpoch,
+        'distance_m': distanceMeters,
+        'bump_count': bumpCount,
+        'reviewed': reviewed ? 1 : 0,
+      };
+}
+
 enum OutboxStatus { queued, sent, rejected }
+
+enum PhotoOutboxStatus { queued, sent, failed }
+
+/// One evidence photo attached to a sent report (E2/E3), uploaded through SQLite
+/// outbox using `Idempotency-Key` = [id].
+class PhotoOutboxItem {
+  const PhotoOutboxItem({
+    required this.id,
+    required this.reportId,
+    required this.localPath,
+    required this.mimeType,
+    required this.createdAt,
+    this.status = PhotoOutboxStatus.queued,
+    this.owner,
+    this.attempts = 0,
+    this.photoNo,
+    this.moderationStatus,
+    this.errorCode,
+  });
+
+  factory PhotoOutboxItem.fromRow(Map<String, Object?> row) => PhotoOutboxItem(
+        id: row['id'] as String,
+        reportId: row['report_id'] as String,
+        localPath: row['local_path'] as String,
+        mimeType: row['mime_type'] as String,
+        createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int, isUtc: true),
+        status: PhotoOutboxStatus.values.byName(row['status'] as String),
+        owner: row['owner'] as String?,
+        attempts: row['attempts'] as int,
+        photoNo: row['photo_no'] as int?,
+        moderationStatus: row['moderation_status'] as String?,
+        errorCode: row['error_code'] as String?,
+      );
+
+  final String id;
+  final String reportId;
+  final String localPath;
+  final String mimeType;
+  final DateTime createdAt;
+  final PhotoOutboxStatus status;
+  final String? owner;
+  final int attempts;
+  final int? photoNo;
+  final String? moderationStatus;
+  final String? errorCode;
+
+  Map<String, Object?> toRow(DateTime now) => {
+        'id': id,
+        'report_id': reportId,
+        'local_path': localPath,
+        'mime_type': mimeType,
+        'status': status.name,
+        'owner': owner,
+        'attempts': attempts,
+        'photo_no': photoNo,
+        'moderation_status': moderationStatus,
+        'error_code': errorCode,
+        'created_at': createdAt.millisecondsSinceEpoch,
+        'updated_at': now.millisecondsSinceEpoch,
+      };
+}
+
+/// Current classification returned by `GET/PATCH /api/v1/reports/{id}` (E4).
+class ReportClassification {
+  const ReportClassification({
+    required this.reportId,
+    required this.hazardType,
+    required this.originalHazardType,
+    this.correctedAt,
+    this.editableUntil,
+    this.hazardId,
+    this.eligibility,
+  });
+
+  final String reportId;
+  final String hazardType;
+  final String originalHazardType;
+  final DateTime? correctedAt;
+  final DateTime? editableUntil;
+  final String? hazardId;
+  final String? eligibility;
+
+  bool canEditAt(DateTime now) {
+    final until = editableUntil;
+    return hazardType == 'unknown' &&
+        correctedAt == null &&
+        until != null &&
+        now.toUtc().isBefore(until.toUtc());
+  }
+
+  static ReportClassification? tryParse(Object? raw) {
+    if (raw is! Map) return null;
+    final reportId = raw['report_id'];
+    final type = raw['hazard_type'];
+    final original = raw['original_hazard_type'];
+    if (reportId is! String || type is! String || original is! String) return null;
+    return ReportClassification(
+      reportId: reportId,
+      hazardType: type,
+      originalHazardType: original,
+      correctedAt: raw['corrected_at'] is String
+          ? DateTime.tryParse(raw['corrected_at'] as String)
+          : null,
+      editableUntil: raw['editable_until'] is String
+          ? DateTime.tryParse(raw['editable_until'] as String)
+          : null,
+      hazardId: raw['hazard_id'] is String ? raw['hazard_id'] as String : null,
+      eligibility: raw['eligibility'] is String ? raw['eligibility'] as String : null,
+    );
+  }
+}
 
 /// A contribution waiting to be sent, or the record of how it ended.
 ///
@@ -105,6 +268,7 @@ class OutboxItem {
     required this.path,
     required this.payload,
     required this.createdAt,
+    this.method = 'POST',
     this.status = OutboxStatus.queued,
     this.owner,
     this.attempts = 0,
@@ -116,6 +280,7 @@ class OutboxItem {
         path: row['path'] as String,
         payload: row['payload'] as String,
         createdAt: DateTime.fromMillisecondsSinceEpoch(row['created_at'] as int, isUtc: true),
+        method: (row['method'] as String?) ?? 'POST',
         status: OutboxStatus.values.byName(row['status'] as String),
         owner: row['owner'] as String?,
         attempts: row['attempts'] as int,
@@ -129,6 +294,9 @@ class OutboxItem {
   final String path;
   final String payload;
   final DateTime createdAt;
+
+  /// HTTP method (`POST` for reports/verifications, `PATCH` for E4 type edits).
+  final String method;
   final OutboxStatus status;
 
   /// User the item was first sent as. Resends must use the same account,
@@ -140,12 +308,14 @@ class OutboxItem {
   final String? result;
 
   bool get isVerification => path.endsWith('/verifications');
+  bool get isTypeCorrection => method.toUpperCase() == 'PATCH';
 
   Map<String, Object?> toRow(DateTime now) => {
         'id': id,
         'path': path,
         'payload': payload,
         'created_at': createdAt.millisecondsSinceEpoch,
+        'method': method,
         'status': status.name,
         'owner': owner,
         'attempts': attempts,
@@ -227,6 +397,24 @@ abstract final class Contribution {
       'observed_at': isoMillis(observedAt),
       'accuracy_m': accuracyM,
     });
+  }
+
+  /// E4: one-time `unknown -> known` correction (`PATCH /api/v1/reports/{id}`).
+  static OutboxItem typeCorrection({
+    required String reportId,
+    required HazardType hazardType,
+    required DateTime createdAt,
+    String? id,
+  }) {
+    assert(hazardType != HazardType.unknown, 'Type correction requires a known hazard type');
+    final eventId = id ?? newEventId();
+    return OutboxItem(
+      id: eventId,
+      path: '/api/v1/reports/${Uri.encodeComponent(reportId)}',
+      payload: jsonEncode({'hazard_type': hazardType.name}),
+      createdAt: createdAt.toUtc(),
+      method: 'PATCH',
+    );
   }
 
   static OutboxItem _item(String id, String path, DateTime createdAt, Map<String, Object?> body) =>

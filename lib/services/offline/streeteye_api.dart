@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:convert';
 import 'package:http/http.dart' as http;
+import '../radar/radar_models.dart';
 import '../telemetry/diagnostics_log.dart';
 import 'route_snapshot.dart';
 
@@ -246,6 +247,58 @@ class StreetEyeApi {
     );
   }
 
+  /// Reads open hazards inside a viewport bounding box (`GET /api/v1/hazards`).
+  ///
+  /// Public preview endpoint used on B2 before a trip starts; active navigation
+  /// uses atomic `route-snapshots` instead.
+  Future<ApiResult<List<HazardPoint>>> listHazards({
+    required String dataMode,
+    required double minLongitude,
+    required double minLatitude,
+    required double maxLongitude,
+    required double maxLatitude,
+    int limit = 100,
+  }) async {
+    final uri = _baseUrl.resolve('/api/v1/hazards').replace(queryParameters: {
+      'data_mode': dataMode,
+      'min_longitude': minLongitude.toString(),
+      'min_latitude': minLatitude.toString(),
+      'max_longitude': maxLongitude.toString(),
+      'max_latitude': maxLatitude.toString(),
+      'limit': limit.toString(),
+    });
+    final response = await _client.get(uri).timeout(timeout);
+    final requestId = response.headers['x-request-id'];
+    final revision = response.headers['x-streeteye-revision'];
+    final body = utf8.decode(response.bodyBytes, allowMalformed: true);
+    final errorCode = response.statusCode >= 400 ? _parseErrorCode(body) : null;
+    diagnostics?.record(DiagnosticEvent(
+      timestamp: DateTime.now().toUtc(),
+      method: 'GET',
+      path: '/api/v1/hazards',
+      statusCode: response.statusCode,
+      requestId: requestId,
+      serverRevision: revision,
+      errorCode: errorCode,
+    ));
+    if (response.statusCode != 200) {
+      throw ApiException(response.statusCode, requestId: requestId, errorCode: errorCode);
+    }
+    final decoded = jsonDecode(body) as Map<String, dynamic>;
+    final rawList = (decoded['hazards'] as List?) ?? const [];
+    final hazards = [
+      for (final item in rawList)
+        if (item is Map<String, dynamic>) HazardPoint.fromJson(item),
+    ];
+    return ApiResult(
+      data: hazards,
+      statusCode: response.statusCode,
+      requestId: requestId,
+      serverRevision: revision,
+      rawBody: body,
+    );
+  }
+
   Future<RouteSnapshot> createRouteSnapshot(RouteRequest request) async =>
       (await createRouteSnapshotWithMeta(request)).data;
 
@@ -282,20 +335,24 @@ class StreetEyeApi {
     );
   }
 
-  /// Sends a report or verification. [body] goes out exactly as given, so a
-  /// resend matches the first attempt. Non-2xx answers are returned, not thrown;
-  /// lost connections and timeouts throw.
-  Future<ContributionResponse> postContribution(String path, String body, String accessToken) async {
-    final response = await _client
-        .post(
-          _baseUrl.resolve(path),
-          headers: {
-            'Content-Type': 'application/json',
-            'Authorization': 'Bearer $accessToken',
-          },
-          body: body,
-        )
-        .timeout(timeout);
+  /// Sends a report, verification, or E4 type correction. [body] goes out
+  /// byte for byte so a resend matches the first attempt. Non-2xx answers are
+  /// returned, not thrown; lost connections and timeouts throw.
+  Future<ContributionResponse> postContribution(
+    String path,
+    String body,
+    String accessToken, {
+    String method = 'POST',
+  }) async {
+    final uri = _baseUrl.resolve(path);
+    final headers = {
+      'Content-Type': 'application/json',
+      'Authorization': 'Bearer $accessToken',
+    };
+    final http.Response response = switch (method.toUpperCase()) {
+      'PATCH' => await _client.patch(uri, headers: headers, body: body).timeout(timeout),
+      _ => await _client.post(uri, headers: headers, body: body).timeout(timeout),
+    };
     final parsed = ContributionResponse.from(response);
 
     String? clientEventId;
@@ -318,7 +375,7 @@ class StreetEyeApi {
 
     diagnostics?.record(DiagnosticEvent(
       timestamp: DateTime.now().toUtc(),
-      method: 'POST',
+      method: method.toUpperCase(),
       path: path,
       statusCode: parsed.statusCode,
       requestId: parsed.requestId,
@@ -329,6 +386,44 @@ class StreetEyeApi {
       errorCode: parsed.errorCode,
     ));
 
+    return parsed;
+  }
+
+  /// Uploads raw JPEG/PNG/WebP evidence photo bytes to `POST /api/v1/reports/{id}/photos`.
+  ///
+  /// Uses [idempotencyKey] (UUID) so resends never duplicate the photo row.
+  Future<ContributionResponse> uploadReportPhoto({
+    required String reportId,
+    required String idempotencyKey,
+    required String mimeType,
+    required List<int> bytes,
+    required String accessToken,
+  }) async {
+    final path = '/api/v1/reports/${Uri.encodeComponent(reportId)}/photos';
+    final response = await _client
+        .post(
+          _baseUrl.resolve(path),
+          headers: {
+            'Content-Type': mimeType,
+            'Idempotency-Key': idempotencyKey,
+            'Authorization': 'Bearer $accessToken',
+          },
+          body: bytes,
+        )
+        .timeout(timeout);
+    final parsed = ContributionResponse.from(response);
+    diagnostics?.record(DiagnosticEvent(
+      timestamp: DateTime.now().toUtc(),
+      method: 'POST',
+      path: path,
+      statusCode: parsed.statusCode,
+      requestId: parsed.requestId,
+      serverRevision: parsed.serverRevision,
+      reportId: reportId,
+      clientEventId: idempotencyKey,
+      replayed: parsed.replayed,
+      errorCode: parsed.errorCode,
+    ));
     return parsed;
   }
 

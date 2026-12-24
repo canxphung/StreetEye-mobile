@@ -45,6 +45,10 @@ class _FakePermissions implements PermissionService {
   @override
   Future<AppPermissionStatus> requestNotification() async => notif;
   @override
+  Future<AppPermissionStatus> cameraStatus() async => AppPermissionStatus.granted;
+  @override
+  Future<AppPermissionStatus> requestCamera() async => AppPermissionStatus.granted;
+  @override
   Future<bool> openAppSettings() async => true;
 }
 

@@ -15,8 +15,38 @@ enum AuthSessionStatus {
   error,
 }
 
+/// Outcome of sending or verifying a 6-digit email OTP (A4–A10).
+enum OtpErrorKind {
+  invalidEmail,
+  invalidCode,
+  network,
+  rateLimited,
+  emailTaken,
+  accountMismatch,
+  server,
+}
+
+class OtpFlowException implements Exception {
+  const OtpFlowException(this.kind, [this.message]);
+
+  final OtpErrorKind kind;
+  final String? message;
+
+  @override
+  String toString() => message ?? kind.name;
+}
+
+/// Flow mode for the OTP request: linking email into the existing guest user
+/// preserves `auth.users.id` and `contributor_id` on the backend.
+enum OtpFlowMode {
+  linkGuest,
+  signInEmail,
+}
+
 /// Manages a persistent Supabase Auth session using the documented Auth REST API:
 /// - Anonymous sign-in: `POST /auth/v1/signup`
+/// - Guest -> email linking: `PUT /auth/v1/user` + `POST /auth/v1/verify` (`type: email_change`)
+/// - Existing email OTP sign-in: `POST /auth/v1/otp` + `POST /auth/v1/verify` (`type: email`)
 /// - Token refresh: `POST /auth/v1/token?grant_type=refresh_token`
 /// - Sign out: `POST /auth/v1/logout`
 ///
@@ -53,6 +83,15 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
   AuthSessionStatus get status => _status;
   Object? get lastError => _lastError;
   String? get userId => _session?.userId;
+  String? get email => _session?.email;
+  bool get isAnonymous => _session?.isAnonymous ?? true;
+
+  ApiSession _toApiSession(StoredAuthSession s) => ApiSession(
+        userId: s.userId,
+        accessToken: s.accessToken,
+        email: s.email,
+        isAnonymous: s.isAnonymous,
+      );
 
   /// Restores the saved session from disk and creates a guest session only
   /// when no session has ever been stored.
@@ -77,7 +116,7 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
     final existing = _session;
     if (existing != null && !forceRefresh && !existing.isExpiredAt(_now())) {
       _setState(AuthSessionStatus.ready, null);
-      return ApiSession(userId: existing.userId, accessToken: existing.accessToken);
+      return _toApiSession(existing);
     }
 
     if (existing != null) {
@@ -109,7 +148,7 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
       _session = session;
       await _store.save(session);
       _setState(AuthSessionStatus.ready, null);
-      return ApiSession(userId: session.userId, accessToken: session.accessToken);
+      return _toApiSession(session);
     } on Exception catch (e) {
       _setState(AuthSessionStatus.offline, e);
       return null;
@@ -146,11 +185,159 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
       _session = refreshed;
       await _store.save(refreshed);
       _setState(AuthSessionStatus.ready, null);
-      return ApiSession(userId: refreshed.userId, accessToken: refreshed.accessToken);
+      return _toApiSession(refreshed);
     } on Exception catch (e) {
       _setState(AuthSessionStatus.offline, e);
       return null;
     }
+  }
+
+  /// Sends a 6-digit OTP to [email].
+  ///
+  /// When a live anonymous guest session exists, calls `PUT /auth/v1/user` so
+  /// Supabase links [email] to the same `auth.users.id` (`contributor_id` stays
+  /// unchanged). Otherwise calls `POST /auth/v1/otp` to sign in by email.
+  Future<OtpFlowMode> sendEmailOtp(String rawEmail) async {
+    final normalized = rawEmail.trim().toLowerCase();
+    if (!_looksLikeEmail(normalized)) {
+      throw const OtpFlowException(OtpErrorKind.invalidEmail, 'Email chưa đúng định dạng.');
+    }
+    if (!_loaded) {
+      _session = await _loadQuietly();
+      _loaded = true;
+    }
+
+    final existing = _session;
+    final canLink = existing != null && existing.isAnonymous && !existing.isExpiredAt(_now());
+    if (canLink) {
+      try {
+        final response = await _client
+            .put(
+              _baseUrl.resolve('auth/v1/user'),
+              headers: {
+                ..._headers(),
+                'Authorization': 'Bearer ${existing.accessToken}',
+              },
+              body: jsonEncode({'email': normalized}),
+            )
+            .timeout(timeout);
+        if (response.statusCode >= 200 && response.statusCode < 300) {
+          return OtpFlowMode.linkGuest;
+        }
+        final code = _parseAuthError(response.body);
+        if (response.statusCode == 429) {
+          throw const OtpFlowException(OtpErrorKind.rateLimited);
+        }
+        if (response.statusCode == 422 ||
+            code == 'email_exists' ||
+            code == 'user_already_exists') {
+          throw const OtpFlowException(OtpErrorKind.emailTaken);
+        }
+        if (response.statusCode == 401 || response.statusCode == 403) {
+          // Guest session token expired; fall back to standard email OTP sign-in.
+          return await _sendSignInOtp(normalized);
+        }
+        throw OtpFlowException(OtpErrorKind.server, 'HTTP ${response.statusCode}');
+      } on OtpFlowException {
+        rethrow;
+      } on Exception {
+        throw const OtpFlowException(OtpErrorKind.network);
+      }
+    }
+    return _sendSignInOtp(normalized);
+  }
+
+  Future<OtpFlowMode> _sendSignInOtp(String email) async {
+    try {
+      final response = await _client
+          .post(
+            _baseUrl.resolve('auth/v1/otp'),
+            headers: _headers(),
+            body: jsonEncode({'email': email, 'create_user': true}),
+          )
+          .timeout(timeout);
+      if (response.statusCode >= 200 && response.statusCode < 300) {
+        return OtpFlowMode.signInEmail;
+      }
+      if (response.statusCode == 429) {
+        throw const OtpFlowException(OtpErrorKind.rateLimited);
+      }
+      throw OtpFlowException(OtpErrorKind.server, 'HTTP ${response.statusCode}');
+    } on OtpFlowException {
+      rethrow;
+    } on Exception {
+      throw const OtpFlowException(OtpErrorKind.network);
+    }
+  }
+
+  /// Verifies the 6-digit OTP sent by [sendEmailOtp] and saves the session.
+  ///
+  /// When [expectedOwnerId] is non-null and differs from the verified user ID
+  /// returned by Supabase, throws [OtpFlowException(OtpErrorKind.accountMismatch)]
+  /// so queued outbox items are never silently sent under another account.
+  Future<ApiSession> verifyEmailOtp({
+    required String rawEmail,
+    required String rawCode,
+    required OtpFlowMode mode,
+    String? expectedOwnerId,
+  }) async {
+    final normalized = rawEmail.trim().toLowerCase();
+    final code = rawCode.trim();
+    if (code.length != 6 || int.tryParse(code) == null) {
+      throw const OtpFlowException(OtpErrorKind.invalidCode, 'Nhập đủ 6 chữ số.');
+    }
+
+    final verifyType = mode == OtpFlowMode.linkGuest ? 'email_change' : 'email';
+    http.Response response;
+    try {
+      response = await _client
+          .post(
+            _baseUrl.resolve('auth/v1/verify'),
+            headers: _headers(),
+            body: jsonEncode({
+              'type': verifyType,
+              'email': normalized,
+              'token': code,
+            }),
+          )
+          .timeout(timeout);
+    } on Exception {
+      throw const OtpFlowException(OtpErrorKind.network);
+    }
+
+    if (response.statusCode == 400 ||
+        response.statusCode == 401 ||
+        response.statusCode == 403 ||
+        response.statusCode == 422) {
+      throw const OtpFlowException(OtpErrorKind.invalidCode);
+    }
+    if (response.statusCode == 429) {
+      throw const OtpFlowException(OtpErrorKind.rateLimited);
+    }
+    if (response.statusCode < 200 || response.statusCode >= 300) {
+      throw OtpFlowException(OtpErrorKind.server, 'HTTP ${response.statusCode}');
+    }
+
+    final parsed = _parseSession(
+      response.body,
+      fallbackUserId: mode == OtpFlowMode.linkGuest ? _session?.userId : null,
+      fallbackEmail: normalized,
+      fallbackAnonymous: false,
+    );
+    if (parsed == null) {
+      throw const OtpFlowException(OtpErrorKind.server, 'Missing verified session');
+    }
+    if (expectedOwnerId != null && parsed.userId != expectedOwnerId) {
+      throw OtpFlowException(
+        OtpErrorKind.accountMismatch,
+        'Tài khoản này khác với tài khoản đã lưu báo cáo trước đó.',
+      );
+    }
+    _session = parsed;
+    _loaded = true;
+    await _store.save(parsed);
+    _setState(AuthSessionStatus.ready, null);
+    return _toApiSession(parsed);
   }
 
   /// Explicit reset requested by the user/tester when a session was revoked.
@@ -182,7 +369,28 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
         'apikey': _apiKey,
       };
 
-  StoredAuthSession? _parseSession(String body, {String? fallbackUserId}) {
+  static bool _looksLikeEmail(String value) =>
+      RegExp(r'^[^@\s]+@[^@\s]+\.[^@\s]+$').hasMatch(value);
+
+  static String? _parseAuthError(String body) {
+    try {
+      final decoded = jsonDecode(body);
+      if (decoded is Map) {
+        if (decoded['error_code'] is String) return decoded['error_code'] as String;
+        if (decoded['code'] is String) return decoded['code'] as String;
+      }
+    } on FormatException {
+      // Ignore non-JSON bodies.
+    }
+    return null;
+  }
+
+  StoredAuthSession? _parseSession(
+    String body, {
+    String? fallbackUserId,
+    String? fallbackEmail,
+    bool? fallbackAnonymous,
+  }) {
     try {
       final decoded = jsonDecode(body);
       if (decoded is! Map) return null;
@@ -192,12 +400,33 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
       if (refreshToken is! String || refreshToken.isEmpty) return null;
 
       String? userId;
+      String? email;
+      bool? isAnon;
       final user = decoded['user'];
-      if (user is Map && user['id'] is String && (user['id'] as String).isNotEmpty) {
-        userId = user['id'] as String;
+      if (user is Map) {
+        if (user['id'] is String && (user['id'] as String).isNotEmpty) {
+          userId = user['id'] as String;
+        }
+        if (user['email'] is String && (user['email'] as String).isNotEmpty) {
+          email = user['email'] as String;
+        }
+        if (user['is_anonymous'] is bool) {
+          isAnon = user['is_anonymous'] as bool;
+        }
       }
-      userId ??= _jwtSub(accessToken) ?? fallbackUserId;
+      final claims = _jwtClaims(accessToken);
+      userId ??= (claims?['sub'] is String && (claims!['sub'] as String).isNotEmpty
+              ? claims['sub'] as String
+              : null) ??
+          fallbackUserId;
       if (userId == null || userId.isEmpty) return null;
+      email ??= (claims?['email'] is String && (claims!['email'] as String).isNotEmpty
+              ? claims['email'] as String
+              : null) ??
+          fallbackEmail;
+      isAnon ??= (claims?['is_anonymous'] is bool ? claims!['is_anonymous'] as bool : null) ??
+          fallbackAnonymous ??
+          (email == null || email.isEmpty);
 
       final expiresAtRaw = decoded['expires_at'];
       final expiresInRaw = decoded['expires_in'];
@@ -213,19 +442,20 @@ class SupabaseSessionProvider extends ChangeNotifier implements SessionProvider 
         accessToken: accessToken,
         refreshToken: refreshToken,
         expiresAt: expiresAt,
+        email: email,
+        isAnonymous: isAnon,
       );
     } on FormatException {
       return null;
     }
   }
 
-  static String? _jwtSub(String token) {
+  static Map<String, Object?>? _jwtClaims(String token) {
     final parts = token.split('.');
     if (parts.length != 3) return null;
     try {
       final claims = jsonDecode(utf8.decode(base64Url.decode(base64Url.normalize(parts[1]))));
-      final sub = claims is Map ? claims['sub'] : null;
-      return sub is String && sub.isNotEmpty ? sub : null;
+      return claims is Map ? claims.cast<String, Object?>() : null;
     } on FormatException {
       return null;
     }
