@@ -83,9 +83,13 @@ class TurnBanner extends StatelessWidget {
                   children: [
                     const AppIcon(AppIcons.image, size: 16, color: AppColors.textOnColor),
                     const SizedBox(width: 8),
-                    Text(
-                      'Chưa có ảnh mốc · dùng chỉ dẫn chữ',
-                      style: AppText.bodyStrong.copyWith(color: AppColors.textOnColor),
+                    Flexible(
+                      child: Text(
+                        'Chưa có ảnh mốc · dùng chỉ dẫn chữ',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.bodyStrong.copyWith(color: AppColors.textOnColor),
+                      ),
                     ),
                   ],
                 ),
@@ -106,7 +110,29 @@ class TurnBanner extends StatelessWidget {
         child: Stack(
           fit: StackFit.expand,
           children: [
-            Image(image: photo!, fit: BoxFit.cover),
+            Image(
+              image: photo!,
+              fit: BoxFit.cover,
+              errorBuilder: (_, _, _) => Container(
+                color: AppColors.textPrimary,
+                alignment: Alignment.center,
+                child: Row(
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    const AppIcon(AppIcons.image, size: 16, color: AppColors.textOnColor),
+                    const SizedBox(width: 8),
+                    Flexible(
+                      child: Text(
+                        'Chưa có ảnh mốc · dùng chỉ dẫn chữ',
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                        style: AppText.label.copyWith(color: AppColors.textOnColor),
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+            ),
             if (photoAttribution != null)
               Positioned(
                 top: 10,

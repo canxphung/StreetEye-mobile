@@ -4,6 +4,7 @@ import '../../app/app_dependencies.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/maps/map_models.dart';
 import '../../services/radar/location_service.dart';
+import '../../services/radar/permissions_service.dart';
 import '../../services/radar/radar_models.dart';
 import '../../ui/theme/app_colors.dart';
 import '../../ui/theme/app_shadows.dart';
@@ -11,6 +12,7 @@ import '../../ui/theme/app_spacing.dart';
 import '../../ui/theme/app_text.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_button.dart';
+import '../../ui/widgets/app_chip.dart';
 import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/app_status_badge.dart';
 import '../../ui/widgets/app_toast.dart';
@@ -25,10 +27,14 @@ import '../c_navigation/trip_controller.dart';
 import '../d_report/quick_report_controller.dart';
 import '../d_report/quick_report_sheet.dart';
 import '../e_review/trip_review_screen.dart';
+import 'area_hazards_controller.dart';
 import 'diagnostics_sheet.dart';
+import 'hazard_cluster_sheet.dart';
+import 'map_status_overlays.dart';
 import 'streeteye_map_view.dart';
 
-/// B2: Main map screen hosting the single shared [StreetEyeMapView] for B2, C2, and C3.
+/// B2 (`Sau · B2`) / B1 / B3 / B11: Main map screen hosting the
+/// single shared [StreetEyeMapView] for B2, C2, and C3.
 class MapHomeScreen extends StatefulWidget {
   const MapHomeScreen({super.key, required this.dependencies});
 
@@ -38,18 +44,85 @@ class MapHomeScreen extends StatefulWidget {
   State<MapHomeScreen> createState() => _MapHomeScreenState();
 }
 
-class _MapHomeScreenState extends State<MapHomeScreen> {
+class _MapHomeScreenState extends State<MapHomeScreen> with WidgetsBindingObserver {
   int _recenterToken = 0;
   PlaceLocation? _lastSelectedDestination;
+  AppPermissionStatus _permissionStatus = AppPermissionStatus.granted;
+  bool _permissionChecked = false;
+  bool _loadedAroundFix = false;
 
   AppDependencies get _deps => widget.dependencies;
   TripController get _trip => _deps.trip;
+  AreaHazardsController get _areaHazards => _deps.areaHazards;
 
   @override
   void initState() {
     super.initState();
-    // A2 has granted location by now: show where the rider is and plan routes from there.
-    unawaited(_trip.refreshLocation());
+    WidgetsBinding.instance.addObserver(this);
+    _permissionStatus = _deps.initialLocationStatus ?? AppPermissionStatus.granted;
+    unawaited(_syncPermissionAndLoad());
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (state == AppLifecycleState.resumed) {
+      unawaited(_syncPermissionAndLoad());
+    }
+  }
+
+  Future<void> _syncPermissionAndLoad() async {
+    AppPermissionStatus status;
+    try {
+      status = await _deps.permissions.locationWhenInUseStatus();
+    } on Exception {
+      status = _permissionStatus;
+    }
+    if (!mounted) return;
+    final changedToGranted =
+        status == AppPermissionStatus.granted && _permissionStatus != AppPermissionStatus.granted;
+    setState(() {
+      _permissionStatus = status;
+      _permissionChecked = true;
+    });
+
+    // Query nearby hazards immediately (B1) so a slow GPS fix cannot block the map for 12 s.
+    if (!_loadedAroundFix && _areaHazards.allHazards.isEmpty) {
+      final pos = _trip.lastPosition;
+      final center = pos != null
+          ? GeoPoint(latitude: pos.latitude, longitude: pos.longitude)
+          : null;
+      _loadedAroundFix = center != null;
+      unawaited(_areaHazards.loadAround(center));
+    }
+
+    if (status == AppPermissionStatus.granted) {
+      if (_trip.lastPosition == null || changedToGranted) {
+        await _trip.refreshLocation();
+      }
+      if (!mounted) return;
+      final pos = _trip.lastPosition;
+      final center = pos != null
+          ? GeoPoint(latitude: pos.latitude, longitude: pos.longitude)
+          : null;
+      if (center != null && (!_loadedAroundFix || changedToGranted)) {
+        _loadedAroundFix = true;
+        unawaited(_areaHazards.loadAround(center));
+      }
+    }
+  }
+
+  void _reloadAreaHazards() {
+    final pos = _trip.lastPosition;
+    final center = pos != null
+        ? GeoPoint(latitude: pos.latitude, longitude: pos.longitude)
+        : null;
+    unawaited(_areaHazards.loadAround(center));
   }
 
   Future<void> _openSearch() async {
@@ -92,9 +165,13 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     );
   }
 
-  Future<void> _endTrip() async {
+  Future<void> _endTrip({bool openReview = true}) async {
     final summary = await _trip.endTrip();
     if (summary == null || !mounted) return;
+    if (!openReview) {
+      _trip.finishReview();
+      return;
+    }
     await Navigator.of(context).push<void>(
       MaterialPageRoute(
         builder: (context) => TripReviewScreen(
@@ -178,11 +255,33 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
     );
   }
 
+  void _openHazardCluster(List<HazardPoint> cluster) {
+    showModalBottomSheet<void>(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      builder: (sheetContext) => HazardClusterSheet(
+        hazards: cluster,
+        distanceFor: (h) => _trip.distanceTo(h.lat, h.lng),
+        onClose: () => Navigator.of(sheetContext).pop(),
+        onSelect: (selected) {
+          Navigator.of(sheetContext).pop();
+          _openHazardDetail(selected);
+        },
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     return Scaffold(
       body: ListenableBuilder(
-        listenable: Listenable.merge([_trip, _deps.routes, _deps.contributions]),
+        listenable: Listenable.merge([
+          _trip,
+          _deps.routes,
+          _deps.contributions,
+          _areaHazards,
+        ]),
         builder: (context, _) {
           final pos = _trip.lastPosition;
           final userGeo = pos != null
@@ -195,6 +294,24 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
           final destination = isPreview
               ? _trip.previewRoute?.destination.point
               : (isActive ? _trip.activeRoute?.destination.point : null);
+          final hazards = isIdle ? _areaHazards.filteredHazards : _trip.visibleHazards;
+
+          final noPermission = isIdle &&
+              _permissionChecked &&
+              _permissionStatus != AppPermissionStatus.granted;
+          final areaEmpty = _areaHazards.allHazards.isEmpty;
+          final showEmptyCard = isIdle &&
+              !noPermission &&
+              areaEmpty &&
+              (_areaHazards.status == AreaHazardsStatus.offline ||
+                  _areaHazards.status == AreaHazardsStatus.loaded);
+          final attributionBottom = MediaQuery.paddingOf(context).bottom +
+              (isIdle
+                  ? AppSize.button +
+                      AppSpace.s24 +
+                      4 +
+                      (showEmptyCard ? 188 : 0)
+                  : (isActive ? 116 : AppSpace.s8));
 
           return Stack(
             fit: StackFit.expand,
@@ -202,13 +319,15 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
               StreetEyeMapView(
                 tileStatus: _deps.mapService.tileStatus,
                 routePoints: _trip.visibleRoutePoints,
-                hazards: _trip.visibleHazards,
+                hazards: hazards,
                 turnCue: isActive ? _trip.approachingCue : null,
                 userPosition: userGeo,
                 destination: destination,
                 onHazardTap: _openHazardDetail,
+                onClusterTap: _openHazardCluster,
                 recenterToken: _recenterToken,
                 tileUrlTemplate: _deps.config.tileUrlTemplate,
+                attributionBottomOffset: attributionBottom,
               ),
               if (isIdle) _buildIdleOverlay(context),
               if (isPreview)
@@ -221,6 +340,7 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                     onStart: _startTripFromPreview,
                     onRetry: _retryPreview,
                     onCancel: _trip.cancelPreview,
+                    clientConfig: _deps.clientConfig,
                   ),
                 ),
               if (isActive)
@@ -229,7 +349,9 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
                   routes: _deps.routes,
                   contributions: _deps.contributions,
                   onReport: _openQuickReport,
-                  onEndTrip: _endTrip,
+                  onEndTrip: () => _endTrip(openReview: true),
+                  onGoHomeFromArrival: () => _endTrip(openReview: false),
+                  apiBaseUrl: _deps.config.apiBaseUrl,
                 ),
             ],
           );
@@ -240,45 +362,76 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
 
   Widget _buildIdleOverlay(BuildContext context) {
     final top = MediaQuery.paddingOf(context).top;
+    final bottom = MediaQuery.paddingOf(context).bottom;
     final queued = _deps.contributions.count(OutboxStatus.queued);
+    final isDemo = _deps.config.dataMode == 'demo';
+    final noPermission = _permissionChecked && _permissionStatus != AppPermissionStatus.granted;
+    final areaEmpty = _areaHazards.allHazards.isEmpty;
+    final showLoadingB1 = !noPermission &&
+        areaEmpty &&
+        _areaHazards.status == AreaHazardsStatus.loading;
+    final showOfflineB3 = !noPermission &&
+        areaEmpty &&
+        _areaHazards.status == AreaHazardsStatus.offline;
+    final showEmptyB11 = !noPermission &&
+        areaEmpty &&
+        _areaHazards.status == AreaHazardsStatus.loaded;
 
     return Stack(
       children: [
+        if (showLoadingB1) MapLoadingOverlay(topOffset: top + 72),
         Positioned(
           left: AppSpace.s16,
           right: AppSpace.s16,
-          top: top + AppSpace.s12,
+          top: top + AppSpace.s8,
           child: Column(
             mainAxisSize: MainAxisSize.min,
+            crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              Semantics(
-                button: true,
-                label: 'Tìm điểm đến',
-                child: GestureDetector(
-                  onTap: _openSearch,
-                  child: Container(
-                    height: 56,
-                    padding: const EdgeInsets.symmetric(horizontal: AppSpace.s16),
-                    decoration: BoxDecoration(
-                      color: AppColors.bgSurface,
-                      borderRadius: BorderRadius.circular(AppRadius.pill),
-                      boxShadow: AppShadows.floating,
-                    ),
-                    child: Row(
-                      children: [
-                        const AppIcon(AppIcons.search, color: AppColors.brandPrimary),
-                        const SizedBox(width: AppSpace.s12),
-                        Expanded(
-                          child: Text(
-                            'Bạn muốn đi đâu?',
-                            style: AppText.bodyStrong.copyWith(color: AppColors.textSecondary),
-                          ),
+              _buildSearchBar(isDemo: isDemo),
+              if (!showLoadingB1 && !showOfflineB3 && !showEmptyB11) ...[
+                const SizedBox(height: 6),
+                SingleChildScrollView(
+                  scrollDirection: Axis.horizontal,
+                  child: Row(
+                    children: [
+                      for (final filter in HazardFilter.values) ...[
+                        AppChip(
+                          label: filter.label,
+                          selected: _areaHazards.filter == filter,
+                          onTap: () => _areaHazards.setFilter(filter),
                         ),
+                        const SizedBox(width: 6),
                       ],
-                    ),
+                    ],
                   ),
                 ),
-              ),
+                const SizedBox(height: 2),
+                Row(
+                  mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                  crossAxisAlignment: CrossAxisAlignment.center,
+                  children: [
+                    const Flexible(child: HazardLegendPill()),
+                    if (!showLoadingB1 && !showOfflineB3 && !showEmptyB11) ...[
+                      const SizedBox(width: AppSpace.s8),
+                      MapIconButton(
+                        icon: AppIcons.layers,
+                        semanticLabel: 'Kiểm tra tích hợp',
+                        onTap: _openDiagnostics,
+                      ),
+                    ],
+                  ],
+                ),
+              ],
+              if (showOfflineB3) ...[
+                const SizedBox(height: AppSpace.s12),
+                AppBanner(
+                  type: AppBannerType.offline,
+                  message: 'Đang offline · dùng dữ liệu đã tải',
+                  action: 'Thử lại',
+                  onAction: _reloadAreaHazards,
+                ),
+              ],
               if (_trip.restoredOfferPending) ...[
                 const SizedBox(height: AppSpace.s12),
                 Container(
@@ -361,30 +514,101 @@ class _MapHomeScreenState extends State<MapHomeScreen> {
             ],
           ),
         ),
+        if (!noPermission && !showOfflineB3 && !showEmptyB11 && !showLoadingB1)
+          Positioned(
+            right: AppSpace.s16,
+            bottom: bottom + AppSize.button + AppSpace.s24 + AppSpace.s12,
+            child: MapIconButton(
+              icon: AppIcons.locate,
+              semanticLabel: 'Về trung tâm bản đồ',
+              onTap: () {
+                setState(() => _recenterToken++);
+                unawaited(_trip.refreshLocation());
+                _reloadAreaHazards();
+              },
+            ),
+          ),
         Positioned(
+          left: AppSpace.s16,
           right: AppSpace.s16,
-          bottom: MediaQuery.paddingOf(context).bottom + AppSpace.s24,
+          bottom: bottom + AppSpace.s16,
           child: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
-              MapIconButton(
-                icon: AppIcons.layers,
-                semanticLabel: 'Kiểm tra tích hợp',
-                onTap: _openDiagnostics,
-              ),
-              const SizedBox(height: AppSpace.s12),
-              MapIconButton(
-                icon: AppIcons.locate,
-                semanticLabel: 'Về trung tâm bản đồ',
-                onTap: () {
-                  setState(() => _recenterToken++);
-                  unawaited(_trip.refreshLocation());
-                },
+              if (showOfflineB3) ...[
+                const MapEmptyAreaCard(offline: true),
+                const SizedBox(height: AppSpace.s16),
+              ] else if (showEmptyB11) ...[
+                const MapEmptyAreaCard(offline: false),
+                const SizedBox(height: AppSpace.s16),
+              ],
+              Row(
+                children: [
+                  Expanded(
+                    child: AppButton(
+                      label: 'Bắt đầu đi',
+                      icon: AppIcons.navigation,
+                      onPressed: _openSearch,
+                    ),
+                  ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: AppButton(
+                      label: 'Báo nhanh',
+                      variant: AppButtonVariant.danger,
+                      icon: AppIcons.alert,
+                      onPressed: _openQuickReport,
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
         ),
       ],
+    );
+  }
+
+  Widget _buildSearchBar({required bool isDemo}) {
+    return Semantics(
+      button: true,
+      label: 'Tìm điểm đến',
+      child: GestureDetector(
+        onTap: _openSearch,
+        child: Container(
+          height: 52,
+          padding: const EdgeInsets.only(left: AppSpace.s16, right: 10),
+          decoration: BoxDecoration(
+            color: AppColors.bgSurface,
+            borderRadius: BorderRadius.circular(16),
+            boxShadow: AppShadows.floating,
+          ),
+          child: Row(
+            children: [
+              const AppIcon(AppIcons.search, size: 22, color: AppColors.textSecondary),
+              const SizedBox(width: AppSpace.s12),
+              Expanded(
+                child: Text(
+                  'Tìm điểm đến…',
+                  style: AppText.body.copyWith(color: AppColors.textMuted),
+                ),
+              ),
+              if (isDemo)
+                Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
+                  decoration: BoxDecoration(
+                    color: AppColors.statusPendingSoft,
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  child: Text(
+                    'DEMO',
+                    style: AppText.caption.copyWith(color: AppColors.statusPending),
+                  ),
+                ),
+            ],
+          ),
+        ),
+      ),
     );
   }
 }

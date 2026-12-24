@@ -22,7 +22,14 @@ class AppPill extends StatelessWidget {
         mainAxisSize: MainAxisSize.min,
         children: [
           if (icon != null) ...[AppIcon(icon!, size: 14, color: color), const SizedBox(width: 4)],
-          Text(label, style: AppText.caption.copyWith(color: color)),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.caption.copyWith(color: color),
+            ),
+          ),
         ],
       ),
     );

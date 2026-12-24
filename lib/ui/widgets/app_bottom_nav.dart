@@ -25,15 +25,15 @@ class AppBottomNav extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final bottomInset = MediaQuery.paddingOf(context).bottom;
     return Container(
       decoration: const BoxDecoration(
         color: AppColors.bgSurface,
         border: Border(top: BorderSide(color: AppColors.borderDefault)),
       ),
-      padding: const EdgeInsets.fromLTRB(12, 10, 12, 24),
+      padding: EdgeInsets.fromLTRB(8, 10, 8, bottomInset > 12 ? bottomInset : 12),
       child: Row(
-        mainAxisAlignment: MainAxisAlignment.spaceBetween,
-        children: [for (final tab in AppTab.values) _item(tab)],
+        children: [for (final tab in AppTab.values) Expanded(child: _item(tab))],
       ),
     );
   }
@@ -47,25 +47,27 @@ class AppBottomNav extends StatelessWidget {
       child: GestureDetector(
         onTap: () => onSelect(tab),
         behavior: HitTestBehavior.opaque,
-        child: SizedBox(
-          width: 84,
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 64,
-                height: 32,
-                alignment: Alignment.center,
-                decoration: BoxDecoration(
-                  color: selected ? AppColors.brandPrimarySoft : null,
-                  borderRadius: BorderRadius.circular(16),
-                ),
-                child: AppIcon(tab.icon, color: color),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 64,
+              height: 32,
+              alignment: Alignment.center,
+              decoration: BoxDecoration(
+                color: selected ? AppColors.brandPrimarySoft : null,
+                borderRadius: BorderRadius.circular(16),
               ),
-              const SizedBox(height: 4),
-              Text(tab.label, style: AppText.caption.copyWith(color: color)),
-            ],
-          ),
+              child: AppIcon(tab.icon, color: color),
+            ),
+            const SizedBox(height: 4),
+            Text(
+              tab.label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppText.caption.copyWith(color: color),
+            ),
+          ],
         ),
       ),
     );
