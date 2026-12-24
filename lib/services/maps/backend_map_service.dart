@@ -88,14 +88,19 @@ class BackendMapService implements MapService {
     required GeoPoint origin,
     required PlaceLocation destination,
     required String dataMode,
+    List<GeoPoint>? via,
   }) async {
     final uri = _baseUrl.resolve('api/v1/maps/route');
-    final body = jsonEncode({
+    final payload = <String, Object?>{
       'vehicle': 'motorcycle',
       'points_encoded': false,
       'origin': origin.toApiJson(),
       'destination': destination.point.toApiJson(),
-    });
+    };
+    if (via != null && via.isNotEmpty) {
+      payload['via'] = [for (final p in via) p.toApiJson()];
+    }
+    final body = jsonEncode(payload);
     final response = await _client
         .post(uri, headers: {'Content-Type': 'application/json'}, body: body)
         .timeout(timeout);

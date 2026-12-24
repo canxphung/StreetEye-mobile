@@ -93,6 +93,24 @@ class TripController extends ChangeNotifier {
   /// Below this speed (about 7 km/h) GPS heading is too noisy to tell ahead from behind.
   static const trustHeadingSpeedMps = 2.0;
 
+  /// Rider counts as arrived (C20) when closer than this to the destination.
+  static const arrivalDistanceMeters = 30.0;
+
+  /// Window in which passing the final segment direction also counts as arrival (C20).
+  static const passedEndDistanceMeters = 60.0;
+
+  /// C4: post-pass verification prompt is shown only below 10 km/h for rider safety.
+  static const safePromptMaxSpeedMps = 10.0 / 3.6;
+
+  /// Drop a queued C4 prompt once the rider is far beyond the hazard.
+  static const postPassMaxDistanceMeters = 250.0;
+
+  /// C21: off-route detection thresholds and VietMap quota cooldown.
+  static const offRouteThresholdMeters = 40.0;
+  static const offRouteFixCount = 3;
+  static const rerouteMinSpeedMps = 10.0 / 3.6;
+  static const rerouteCooldown = Duration(seconds: 30);
+
   TripController({
     required this._mapService,
     required this._routes,
@@ -140,11 +158,24 @@ class TripController extends ChangeNotifier {
   bool _gpsWeak = false;
   GpsMode _gpsMode = GpsMode.moving;
   bool _restoredOfferPending = false;
+  bool _arrived = false;
+  bool _seenOutsideArrivalZone = false;
+  DateTime? _arrivedAt;
+  int _offRouteStreak = 0;
+  bool _rerouting = false;
+  DateTime? _lastRerouteAt;
+  int _rerouteCount = 0;
+  int _routeEpoch = 0;
+  double _alertDistanceMeters = 100.0;
+  bool _autoBumpDetect = true;
   bool _disposed = false;
 
   TurnCuePoint? _approachingCue;
   HazardPoint? _activeHazardAlert;
   double? _activeHazardDistanceM;
+  HazardPoint? _pendingPostPassHazard;
+  HazardPoint? _activePostPassPrompt;
+  final Set<String> _promptedHazardIds = {};
   Future<TripSummary?>? _endingFuture;
   TripSummary? _lastSummary;
 
@@ -190,12 +221,25 @@ class TripController extends ChangeNotifier {
   bool get gpsWeak => _gpsWeak;
   GpsMode get gpsMode => _gpsMode;
   bool get audioMuted => _audio.muted;
+  double get alertDistanceMeters => _alertDistanceMeters;
+  bool get autoBumpDetect => _autoBumpDetect;
   bool get restoredOfferPending => _restoredOfferPending && _routes.route != null && _phase == TripPhase.idle;
+  bool get arrived => _arrived && _phase == TripPhase.active;
+  DateTime? get arrivedAt => _arrivedAt;
+  bool get isRerouting => _rerouting && _phase == TripPhase.active;
+  int get rerouteCount => _rerouteCount;
   TripSummary? get lastSummary => _lastSummary;
 
   TurnCuePoint? get approachingCue => _approachingCue;
   HazardPoint? get activeHazardAlert => _activeHazardAlert;
   double? get activeHazardDistanceM => _activeHazardDistanceM;
+  HazardPoint? get activePostPassPrompt => _activePostPassPrompt;
+
+  void dismissPostPassPrompt() {
+    if (_activePostPassPrompt == null) return;
+    _activePostPassPrompt = null;
+    _changed();
+  }
 
   /// Hazards visible on the map right now (preview snapshot in C2, live non-expired in C3).
   List<HazardPoint> get visibleHazards {
@@ -266,7 +310,25 @@ class TripController extends ChangeNotifier {
   }
 
   void toggleMute() {
-    _audio.muted = !_audio.muted;
+    setAudioMuted(!_audio.muted);
+  }
+
+  void setAudioMuted(bool muted) {
+    if (_audio.muted == muted) return;
+    _audio.muted = muted;
+    _changed();
+  }
+
+  void setAlertDistanceMeters(double meters) {
+    final clamped = meters.clamp(50.0, 200.0);
+    if (_alertDistanceMeters == clamped) return;
+    _alertDistanceMeters = clamped;
+    _changed();
+  }
+
+  void setAutoBumpDetect(bool enabled) {
+    if (_autoBumpDetect == enabled) return;
+    _autoBumpDetect = enabled;
     _changed();
   }
 
@@ -345,6 +407,17 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _rerouteCount = 0;
+    _routeEpoch++;
     _previewRoute = null;
     _previewSnapshot = null;
     _previewRouteError = null;
@@ -354,7 +427,7 @@ class TripController extends ChangeNotifier {
     _phase = TripPhase.active;
     _changed();
 
-    _bumps.startTrip(tripId: tripId);
+    if (_autoBumpDetect) _bumps.startTrip(tripId: tripId);
     unawaited(_audio.init());
     unawaited(_routes.startRoute(route.toRouteRequest(), tripId: tripId));
     await _location.start();
@@ -368,6 +441,15 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _routeEpoch++;
     _changed();
     await _routes.startRoute(route.toRouteRequest(), tripId: _activeTripId);
   }
@@ -401,12 +483,23 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _rerouteCount = 0;
+    _routeEpoch++;
     _restoredOfferPending = false;
     _lastSummary = null;
     _phase = TripPhase.active;
     _changed();
 
-    _bumps.startTrip(tripId: tripId);
+    if (_autoBumpDetect) _bumps.startTrip(tripId: tripId);
     unawaited(_audio.init());
     unawaited(_routes.refresh());
     await _location.start();
@@ -432,7 +525,7 @@ class TripController extends ChangeNotifier {
       destinationName: _activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
       routeSource: _activeRoute?.source ?? _mapService.source,
       startedAt: _tripStartedAt ?? _now().toUtc(),
-      endedAt: _now().toUtc(),
+      endedAt: _arrivedAt ?? _now().toUtc(),
       distanceMeters: _activeRoute?.distanceMeters ?? _routes.route?.lengthMeters ?? 0,
     );
 
@@ -445,6 +538,16 @@ class TripController extends ChangeNotifier {
     _approachingCue = null;
     _activeHazardAlert = null;
     _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _promptedHazardIds.clear();
+    _arrived = false;
+    _seenOutsideArrivalZone = false;
+    _arrivedAt = null;
+    _offRouteStreak = 0;
+    _rerouting = false;
+    _lastRerouteAt = null;
+    _routeEpoch++;
     _activeRoute = null;
     _activeTripId = null;
     _tripStartedAt = null;
@@ -482,12 +585,22 @@ class TripController extends ChangeNotifier {
   void _onPosition(Position pos) {
     _lastPosition = pos;
     _locationIssue = null;
-    if (_phase != TripPhase.active) {
+    if (_phase != TripPhase.active || _arrived) {
       _changed();
       return;
     }
 
     _bumps.addFix(pos);
+
+    final activeRoute = _activeRoute;
+    if (activeRoute != null && _shouldMarkArrived(pos, activeRoute)) {
+      _markArrived();
+      return;
+    }
+
+    if (activeRoute != null && !_rerouting && _checkOffRoute(pos, activeRoute)) {
+      unawaited(_rerouteFrom(pos, activeRoute.destination));
+    }
 
     final engine = _engine;
     final hazards = _routes.hazards;
@@ -509,6 +622,7 @@ class TripController extends ChangeNotifier {
             _approachingCue = null;
           }
         },
+        alertDistanceMeters: _alertDistanceMeters,
       );
 
       for (final h in alerts) {
@@ -532,15 +646,144 @@ class TripController extends ChangeNotifier {
                   GeofenceEngine.bearingDegrees(pos.latitude, pos.longitude, active.lat, active.lng),
                 ) >
                 90;
-        if (!stillLive || dist > 120 || behind) {
+        if (!stillLive || dist > _alertDistanceMeters + 20 || behind) {
+          if (behind && stillLive && !_promptedHazardIds.contains(active.id)) {
+            _pendingPostPassHazard = active;
+          }
           _activeHazardAlert = null;
           _activeHazardDistanceM = null;
         } else {
           _activeHazardDistanceM = dist;
         }
       }
+
+      // C4: evaluate safe-speed gate (< 10 km/h) for post-pass verification prompt.
+      final shown = _activePostPassPrompt;
+      if (shown != null) {
+        if (pos.speed >= safePromptMaxSpeedMps) {
+          _activePostPassPrompt = null;
+        }
+      } else {
+        final candidate = _pendingPostPassHazard;
+        if (candidate != null) {
+          final stillLive = hazards.any((h) => h.id == candidate.id);
+          final dist = GeofenceEngine.haversineMeters(
+            pos.latitude,
+            pos.longitude,
+            candidate.lat,
+            candidate.lng,
+          );
+          if (!stillLive || dist > postPassMaxDistanceMeters) {
+            _pendingPostPassHazard = null;
+          } else if (pos.speed < safePromptMaxSpeedMps) {
+            _activePostPassPrompt = candidate;
+            _promptedHazardIds.add(candidate.id);
+            _pendingPostPassHazard = null;
+          }
+        }
+      }
     }
 
+    _changed();
+  }
+
+  bool _shouldMarkArrived(Position pos, PlannedRoute route) {
+    final dest = route.destination.point;
+    final distToDest = GeofenceEngine.haversineMeters(
+      pos.latitude,
+      pos.longitude,
+      dest.latitude,
+      dest.longitude,
+    );
+    if (distToDest > arrivalDistanceMeters) {
+      _seenOutsideArrivalZone = true;
+    }
+    final canArrive = _seenOutsideArrivalZone || route.distanceMeters >= passedEndDistanceMeters;
+    if (!canArrive) return false;
+    if (distToDest < arrivalDistanceMeters) return true;
+    if (distToDest < passedEndDistanceMeters &&
+        route.points.length >= 2 &&
+        pos.speed >= trustHeadingSpeedMps) {
+      final prev = route.points[route.points.length - 2];
+      final legBearing = GeofenceEngine.bearingDegrees(
+        prev.latitude,
+        prev.longitude,
+        dest.latitude,
+        dest.longitude,
+      );
+      final toDestBearing = GeofenceEngine.bearingDegrees(
+        pos.latitude,
+        pos.longitude,
+        dest.latitude,
+        dest.longitude,
+      );
+      return GeofenceEngine.angularDifference(legBearing, toDestBearing) > 90;
+    }
+    return false;
+  }
+
+  bool _checkOffRoute(Position pos, PlannedRoute route) {
+    if (pos.speed <= rerouteMinSpeedMps || route.points.length < 2) return false;
+    final poly = [for (final p in route.points) (lat: p.latitude, lng: p.longitude)];
+    final dist = GeofenceEngine.distanceToPolylineMeters(pos.latitude, pos.longitude, poly);
+    if (dist <= offRouteThresholdMeters) {
+      _offRouteStreak = 0;
+      return false;
+    }
+    _offRouteStreak++;
+    if (_offRouteStreak < offRouteFixCount) return false;
+    final last = _lastRerouteAt;
+    if (last != null && _now().difference(last) < rerouteCooldown) return false;
+    return true;
+  }
+
+  /// C21: recalculates the route from the rider's current GPS position and saves a new snapshot.
+  Future<void> _rerouteFrom(Position pos, PlaceLocation destination) async {
+    final epoch = _routeEpoch;
+    final tripId = _activeTripId;
+    _rerouting = true;
+    _offRouteStreak = 0;
+    _lastRerouteAt = _now();
+    _changed();
+    try {
+      final replanned = await _mapService.planRoute(
+        origin: GeoPoint(latitude: pos.latitude, longitude: pos.longitude),
+        destination: destination,
+        dataMode: dataMode,
+      );
+      if (_disposed || epoch != _routeEpoch || _phase != TripPhase.active || _arrived) {
+        return;
+      }
+      _activeRoute = replanned;
+      _engine = GeofenceEngine();
+      _approachingCue = null;
+      _activeHazardAlert = null;
+      _activeHazardDistanceM = null;
+      _pendingPostPassHazard = null;
+      _activePostPassPrompt = null;
+      _rerouteCount++;
+      _rerouting = false;
+      _changed();
+      await _routes.startRoute(replanned.toRouteRequest(), tripId: tripId);
+    } on Exception {
+      // Keep the existing route; cooldown stays active to protect VietMap quota.
+      if (!_disposed && epoch == _routeEpoch) {
+        _rerouting = false;
+        _changed();
+      }
+    }
+  }
+
+  void _markArrived() {
+    _arrived = true;
+    _arrivedAt = _now().toUtc();
+    _approachingCue = null;
+    _activeHazardAlert = null;
+    _activeHazardDistanceM = null;
+    _pendingPostPassHazard = null;
+    _activePostPassPrompt = null;
+    _audio.enqueue('Bạn đã đến nơi.');
+    unawaited(_location.stop());
     _changed();
   }
 

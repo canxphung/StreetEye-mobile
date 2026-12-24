@@ -85,6 +85,7 @@ class SampleMapService implements MapService {
     required GeoPoint origin,
     required PlaceLocation destination,
     required String dataMode,
+    List<GeoPoint>? via,
   }) async {
     if (destination.refId == dhqgDestination.refId) {
       return _buildDemoRoute(

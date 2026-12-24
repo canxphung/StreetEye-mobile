@@ -1,4 +1,6 @@
 import 'dart:async';
+import 'package:flutter/foundation.dart';
+import '../features/b_map/area_hazards_controller.dart';
 import '../features/c_navigation/trip_controller.dart';
 import '../services/auth/api_session.dart';
 import '../services/auth/session_store.dart';
@@ -13,6 +15,7 @@ import '../services/offline/offline_route_repository.dart';
 import '../services/offline/route_cache_store.dart';
 import '../services/offline/route_snapshot.dart';
 import '../services/offline/streeteye_api.dart';
+import '../services/prefs/app_prefs_store.dart';
 import '../services/radar/audio_radar_service.dart';
 import '../services/radar/location_service.dart';
 import '../services/radar/permissions_service.dart';
@@ -39,7 +42,11 @@ class AppDependencies {
     required this.audio,
     required this.trip,
     this.supabaseAuth,
-  });
+    AppPrefsStore? prefs,
+    AreaHazardsController? areaHazards,
+  })  : prefs = prefs ?? AppPrefsStore(),
+        areaHazards = areaHazards ??
+            AreaHazardsController(api: adminApi, dataMode: config.dataMode);
 
   factory AppDependencies.fromConfig(AppConfig config) {
     final diagnostics = DiagnosticsLog();
@@ -57,6 +64,7 @@ class AppDependencies {
     final routeApi = StreetEyeApi(baseUrl: config.apiBaseUrl, diagnostics: diagnostics);
     final contributionApi = StreetEyeApi(baseUrl: config.apiBaseUrl, diagnostics: diagnostics);
     final adminApi = StreetEyeApi(baseUrl: config.apiBaseUrl, diagnostics: diagnostics);
+    final areaApi = StreetEyeApi(baseUrl: config.apiBaseUrl, diagnostics: diagnostics);
 
     final routes = OfflineRouteRepository(
       api: routeApi,
@@ -103,6 +111,8 @@ class AppDependencies {
       location: location,
       audio: audio,
       trip: trip,
+      prefs: AppPrefsStore(),
+      areaHazards: AreaHazardsController(api: areaApi, dataMode: config.dataMode),
     );
   }
 
@@ -119,6 +129,13 @@ class AppDependencies {
   final LocationService location;
   final TripAudio audio;
   final TripController trip;
+  final AppPrefsStore prefs;
+  final AreaHazardsController areaHazards;
+
+  /// Signals when startup flags (A1 onboarding + initial location status) are ready.
+  final ValueNotifier<bool> startupReady = ValueNotifier<bool>(false);
+  AppPermissionStatus? _initialLocationStatus;
+  AppPermissionStatus? get initialLocationStatus => _initialLocationStatus;
 
   ClientConfig _clientConfig = const ClientConfig();
   bool _bootstrapped = false;
@@ -128,11 +145,21 @@ class AppDependencies {
       Duration(seconds: _clientConfig.experimental.quickFlagTimeoutSeconds.clamp(1, 30));
 
   /// Non-blocking startup sequence:
-  /// restores session, loads outbox, loads cached route (without turning on GPS),
-  /// and fetches server limits from `GET /api/v1/config`.
+  /// loads local flags (A1) and initial location status, restores session,
+  /// loads outbox, loads cached route (without turning on GPS), and fetches
+  /// server limits from `GET /api/v1/config`.
   Future<void> bootstrap() async {
     if (_bootstrapped) return;
     _bootstrapped = true;
+
+    await Future.wait([
+      _loadPrefs(),
+      _loadInitialPermission(),
+    ]);
+    trip.setAudioMuted(!prefs.voiceEnabled);
+    trip.setAlertDistanceMeters(prefs.alertDistanceMeters.toDouble());
+    trip.setAutoBumpDetect(prefs.autoBumpDetect);
+    startupReady.value = true;
 
     unawaited(_loadClientConfig());
     final restoreRoute = routes.restore().then((found) {
@@ -140,6 +167,22 @@ class AppDependencies {
     });
     final startQueue = contributions.start();
     await Future.wait([restoreRoute, startQueue]);
+  }
+
+  Future<void> _loadPrefs() async {
+    try {
+      await prefs.load();
+    } on Exception {
+      // Fall back to showing A1/A2 if prefs storage fails to open.
+    }
+  }
+
+  Future<void> _loadInitialPermission() async {
+    try {
+      _initialLocationStatus = await permissions.locationWhenInUseStatus();
+    } on Exception {
+      _initialLocationStatus = AppPermissionStatus.denied;
+    }
   }
 
   Future<void> _loadClientConfig() async {
@@ -153,6 +196,8 @@ class AppDependencies {
   }
 
   void dispose() {
+    startupReady.dispose();
+    areaHazards.dispose();
     trip.dispose();
     routes.dispose();
     bumps.dispose();
@@ -160,5 +205,6 @@ class AppDependencies {
     mapService.dispose();
     adminApi.close();
     supabaseAuth?.dispose();
+    unawaited(prefs.close());
   }
 }

@@ -67,7 +67,7 @@ class LocationService {
   StreamSubscription<Position>? _sub;
   Timer? _weakGpsTimer;
   AppLifecycleListener? _lifecycle;
-  Future<void> _queue = Future.value();
+  Future<void>? _queue;
 
   bool _running = false;
   bool _appVisible = true;
@@ -113,7 +113,8 @@ class LocationService {
 
   /// Runs one stream change at a time so quick toggles cannot leave two streams open.
   Future<void> _sync() {
-    final run = _queue.then((_) => _applyTarget());
+    final prev = _queue;
+    final run = prev == null ? _applyTarget() : prev.then((_) => _applyTarget());
     _queue = run.catchError((_) {});
     return run;
   }

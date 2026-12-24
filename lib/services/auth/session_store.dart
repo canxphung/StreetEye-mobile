@@ -7,6 +7,8 @@ class StoredAuthSession {
     required this.accessToken,
     required this.refreshToken,
     this.expiresAt,
+    this.email,
+    this.isAnonymous = true,
   });
 
   factory StoredAuthSession.fromRow(Map<String, Object?> row) => StoredAuthSession(
@@ -16,12 +18,16 @@ class StoredAuthSession {
         expiresAt: row['expires_at'] == null
             ? null
             : DateTime.fromMillisecondsSinceEpoch(row['expires_at'] as int, isUtc: true),
+        email: row['email'] as String?,
+        isAnonymous: (row['is_anonymous'] as int? ?? 1) != 0,
       );
 
   final String userId;
   final String accessToken;
   final String refreshToken;
   final DateTime? expiresAt;
+  final String? email;
+  final bool isAnonymous;
 
   bool isExpiredAt(DateTime now, {Duration leeway = const Duration(seconds: 30)}) {
     final expiresAt = this.expiresAt;
@@ -35,6 +41,8 @@ class StoredAuthSession {
         'access_token': accessToken,
         'refresh_token': refreshToken,
         'expires_at': expiresAt?.millisecondsSinceEpoch,
+        'email': email,
+        'is_anonymous': isAnonymous ? 1 : 0,
       };
 }
 
@@ -49,7 +57,7 @@ class SessionStore {
   Future<Database> _open() => _db ??= (_factory ?? databaseFactory).openDatabase(
         _path,
         options: OpenDatabaseOptions(
-          version: 1,
+          version: 2,
           singleInstance: false,
           onCreate: (db, _) => db.execute('''
             CREATE TABLE auth_session(
@@ -57,8 +65,18 @@ class SessionStore {
               user_id TEXT NOT NULL,
               access_token TEXT NOT NULL,
               refresh_token TEXT NOT NULL,
-              expires_at INTEGER
+              expires_at INTEGER,
+              email TEXT,
+              is_anonymous INTEGER NOT NULL DEFAULT 1
             )'''),
+          onUpgrade: (db, oldVersion, _) async {
+            if (oldVersion < 2) {
+              await db.execute('ALTER TABLE auth_session ADD COLUMN email TEXT');
+              await db.execute(
+                'ALTER TABLE auth_session ADD COLUMN is_anonymous INTEGER NOT NULL DEFAULT 1',
+              );
+            }
+          },
         ),
       );
 

@@ -210,6 +210,27 @@ def read_commands(commands: queue.Queue) -> None:
         commands.put(line.strip().lower())
 
 
+def apply_detour(route: Route, offset_m: float = 80.0) -> Route:
+    """Offsets the middle section of `route` perpendicular by `offset_m` metres (C21)."""
+    if len(route.points) < 3 or route.length < 200:
+        return route
+    start_s = route.length * 0.35
+    end_s = route.length * 0.55
+    out: list[tuple[float, float]] = []
+    for idx, pt in enumerate(route.points):
+        s = route.cum[idx]
+        if start_s <= s <= end_s:
+            prev_pt = route.points[max(0, idx - 1)]
+            next_pt = route.points[min(len(route.points) - 1, idx + 1)]
+            brg = math.radians(bearing(prev_pt, next_pt) + 90.0)
+            dlat = (math.cos(brg) * offset_m) / 111320.0
+            dlng = (math.sin(brg) * offset_m) / (111320.0 * math.cos(math.radians(pt[0])))
+            out.append((pt[0] + dlat, pt[1] + dlng))
+        else:
+            out.append(pt)
+    return Route(out)
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.split('\n\n')[0])
     parser.add_argument('--from', dest='start', type=parse_point, help='start LAT,LNG (default: Bach Khoa gate)')
@@ -217,6 +238,8 @@ def main() -> None:
     parser.add_argument('--speed', type=float, default=30.0, help='km/h, default 30 (bumps need more than 15)')
     parser.add_argument('--bump-at', type=float, action='append', metavar='METRES',
                         help='simulate a bump this far along the route; repeatable (default trip: over the pothole)')
+    parser.add_argument('--detour', action='store_true',
+                        help='swing ~80 m off-route mid-trip to trigger C21 rerouting')
     parser.add_argument('--serial', default=os.environ.get('ANDROID_SERIAL', 'emulator-5554'))
     parser.add_argument('--api', help='backend origin; default STREETEYE_API from dart_defines.local.json')
     parser.add_argument('--no-wait', action='store_true', help='drive at once instead of waiting for Enter')
@@ -235,6 +258,9 @@ def main() -> None:
 
     print('Fetching the route from the backend...')
     route = fetch_route(load_api(args.api), start, end)
+    if args.detour:
+        route = apply_detour(route)
+        print('Detour enabled: swinging ~80 m off-route mid-trip (C21).')
     print(f'Route: {route.length:.0f} m, {len(route.points)} points, about {route.length / (args.speed / 3.6) / 60:.1f} min'
           f' at {args.speed:.0f} km/h.')
 

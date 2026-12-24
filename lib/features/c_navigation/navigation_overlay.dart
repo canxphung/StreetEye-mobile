@@ -3,7 +3,9 @@ import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
 import '../../services/maps/map_models.dart';
 import '../../services/offline/offline_route_repository.dart';
+import '../../services/offline/streeteye_api.dart';
 import '../../services/radar/location_service.dart';
+import '../../services/radar/radar_models.dart';
 import '../../ui/theme/app_spacing.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_icon.dart';
@@ -11,6 +13,8 @@ import '../../ui/widgets/report_fab.dart';
 import '../../ui/widgets/trip_panel.dart';
 import '../../ui/widgets/trip_status.dart';
 import '../../ui/widgets/turn_banner.dart';
+import 'arrival_overlay.dart';
+import 'post_pass_verification_card.dart';
 import 'trip_controller.dart';
 
 /// The turn banner's arrow for [direction]; "straight on" uses the navigation arrow.
@@ -30,6 +34,9 @@ class NavigationOverlay extends StatelessWidget {
     required this.contributions,
     required this.onReport,
     required this.onEndTrip,
+    this.onGoHomeFromArrival,
+    this.onVotePostPass,
+    this.apiBaseUrl = StreetEyeApi.defaultBaseUrl,
   });
 
   final TripController trip;
@@ -37,13 +44,37 @@ class NavigationOverlay extends StatelessWidget {
   final ContributionRepository contributions;
   final VoidCallback onReport;
   final VoidCallback onEndTrip;
+  final VoidCallback? onGoHomeFromArrival;
+  final void Function(HazardPoint hazard, VerificationResult result)? onVotePostPass;
+  final String apiBaseUrl;
 
   @override
   Widget build(BuildContext context) {
+    if (trip.arrived) {
+      final startedAt = trip.tripStartedAt ?? DateTime.now();
+      final endedAt = trip.arrivedAt ?? DateTime.now();
+      final bumpCount = contributions.pendingBumpsForTrip(trip.activeTripId).length;
+      final reportCount = contributions.items
+          .where((i) => !i.isVerification && !i.createdAt.isBefore(startedAt))
+          .length;
+      return ArrivalOverlay(
+        destinationName: trip.activeRoute?.destination.name ?? 'Chuyến đi StreetEye',
+        startedAt: startedAt,
+        endedAt: endedAt,
+        distanceMeters: trip.activeRoute?.distanceMeters ?? routes.route?.lengthMeters ?? 0,
+        bumpCount: bumpCount,
+        quickReportCount: reportCount,
+        ending: trip.phase == TripPhase.ending,
+        onReview: onEndTrip,
+        onGoHome: onGoHomeFromArrival ?? onEndTrip,
+      );
+    }
+
     final banner = _buildTopBanner();
     final notice = _buildSingleNotice();
     final route = trip.activeRoute;
     final ending = trip.phase == TripPhase.ending;
+    final postPassHazard = trip.activePostPassPrompt;
 
     return Stack(
       children: [
@@ -63,30 +94,54 @@ class NavigationOverlay extends StatelessWidget {
             ],
           ),
         ),
-        Positioned(
-          right: AppSpace.s16,
-          bottom: 120 + MediaQuery.paddingOf(context).bottom * 0.5,
-          child: ReportFab(
-            onPressed: ending ? () {} : onReport,
+        if (postPassHazard != null && onVotePostPass != null)
+          Positioned(
+            left: AppSpace.s16,
+            right: AppSpace.s16,
+            bottom: MediaQuery.paddingOf(context).bottom + AppSpace.s16,
+            child: PostPassVerificationCard(
+              hazard: postPassHazard,
+              onVote: (result) {
+                trip.dismissPostPassPrompt();
+                onVotePostPass!(postPassHazard, result);
+              },
+              onDismiss: trip.dismissPostPassPrompt,
+            ),
+          )
+        else ...[
+          Positioned(
+            right: AppSpace.s16,
+            bottom: 120 + MediaQuery.paddingOf(context).bottom * 0.5,
+            child: ReportFab(
+              onPressed: ending ? () {} : onReport,
+            ),
           ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: TripPanel(
-            timeLeft: route == null ? 'Đang dẫn đường' : _formatMinutes(route.durationSeconds),
-            details: _detailsText(),
-            exitLabel: ending ? 'Đang dừng...' : 'Kết thúc',
-            onVoice: trip.toggleMute,
-            onExit: ending ? () {} : onEndTrip,
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: TripPanel(
+              timeLeft: route == null ? 'Đang dẫn đường' : _formatMinutes(route.durationSeconds),
+              details: _detailsText(),
+              exitLabel: ending ? 'Đang dừng...' : 'Kết thúc',
+              onVoice: trip.toggleMute,
+              onExit: ending ? () {} : onEndTrip,
+            ),
           ),
-        ),
+        ],
       ],
     );
   }
 
   Widget _buildTopBanner() {
+    if (trip.isRerouting) {
+      return const TurnBanner(
+        icon: AppIcons.refresh,
+        distance: 'Lệch tuyến',
+        instruction: 'Đang tìm tuyến mới...',
+      );
+    }
+
     final hazard = trip.activeHazardAlert;
     if (hazard != null) {
       final dist = trip.activeHazardDistanceM?.round() ?? 0;
@@ -96,11 +151,19 @@ class NavigationOverlay extends StatelessWidget {
         'roadwork' => (AppIcons.construction, 'Công trình phía trước'),
         _ => (AppIcons.alert, 'Điểm nguy hiểm phía trước'),
       };
+      // C8 (`52:2589`): show approved evidence photo only below 10 km/h for rider safety.
+      final speedMps = trip.lastPosition?.speed;
+      final slowEnough = speedMps != null && speedMps < TripController.safePromptMaxSpeedMps;
+      final photos = slowEnough
+          ? hazard.livePhotoUrls(apiBaseUrl: apiBaseUrl, now: DateTime.now())
+          : const <String>[];
       return TurnBanner(
         icon: icon,
         distance: '$dist m',
         instruction: label,
         urgent: dist <= 20,
+        photo: photos.isNotEmpty ? NetworkImage(photos.first) : null,
+        photoHint: photos.isNotEmpty ? 'Ảnh minh họa' : null,
       );
     }
 
@@ -108,11 +171,15 @@ class NavigationOverlay extends StatelessWidget {
     if (cue != null) {
       final dist = trip.distanceTo(cue.lat, cue.lng)?.round() ?? 0;
       final turn = trip.activeRoute?.maneuvers.where((m) => m.maneuverId == cue.maneuverId).firstOrNull;
+      final photoUrl = cue.liveImageUrl(DateTime.now());
       return TurnBanner(
         icon: turnIconFor(turn?.direction ?? TurnDirection.straight),
         distance: '$dist m',
         instruction: cue.instructionVi.isNotEmpty ? cue.instructionVi : cue.landmarkNameVi,
-        noPhotoNote: true,
+        photo: photoUrl != null ? NetworkImage(photoUrl) : null,
+        photoHint: photoUrl != null && cue.landmarkNameVi.isNotEmpty ? cue.landmarkNameVi : null,
+        photoAttribution: photoUrl != null ? cue.imageAttribution : null,
+        noPhotoNote: photoUrl == null,
       );
     }
 
@@ -145,10 +212,9 @@ class NavigationOverlay extends StatelessWidget {
       );
     }
     if (routeStatus == RouteDataStatus.offline) {
-      final mins = routes.remaining?.inMinutes ?? 0;
       return AppBanner(
         type: AppBannerType.offline,
-        message: 'Ngoại tuyến · dùng dữ liệu đã lưu, còn $mins phút (C9).',
+        message: 'Mất mạng · vẫn cảnh báo bằng dữ liệu đã tải',
         action: 'Thử lại',
         onAction: routes.refresh,
       );

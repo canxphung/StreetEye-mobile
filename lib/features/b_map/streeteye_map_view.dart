@@ -11,6 +11,7 @@ import '../../ui/theme/app_text.dart';
 import '../../ui/widgets/app_icon.dart';
 import '../../ui/widgets/hazard_marker.dart' as ui;
 import '../../ui/widgets/report_location.dart';
+import 'hazard_clusterer.dart';
 
 /// Map widget boundary owned by feature B.
 ///
@@ -28,8 +29,10 @@ class StreetEyeMapView extends StatefulWidget {
     this.userPosition,
     this.destination,
     this.onHazardTap,
+    this.onClusterTap,
     this.recenterToken = 0,
     this.tileUrlTemplate,
+    this.attributionBottomOffset = AppSpace.s8,
   });
 
   final MapTileStatus tileStatus;
@@ -39,10 +42,16 @@ class StreetEyeMapView extends StatefulWidget {
   final GeoPoint? userPosition;
   final GeoPoint? destination;
   final ValueChanged<HazardPoint>? onHazardTap;
+
+  /// Fired when tapping a cluster whose pins cannot be separated cleanly by zooming (B15).
+  final ValueChanged<List<HazardPoint>>? onClusterTap;
   final int recenterToken;
 
   /// `{z}/{x}/{y}` raster tile URL with the key filled in, or null for the vector canvas.
   final String? tileUrlTemplate;
+
+  /// Vertical offset from the bottom edge so overlays never cover the attribution badge.
+  final double attributionBottomOffset;
 
   @override
   State<StreetEyeMapView> createState() => _StreetEyeMapViewState();
@@ -77,7 +86,9 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
         userPosition: widget.userPosition,
         destination: widget.destination,
         onHazardTap: widget.onHazardTap,
+        onClusterTap: widget.onClusterTap,
         recenterToken: widget.recenterToken,
+        attributionBottomOffset: widget.attributionBottomOffset,
       );
     }
     return ColoredBox(
@@ -101,7 +112,13 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
           );
 
           final routeOffsets = [for (final p in widget.routePoints) projector.toOffset(p)];
-          final clustered = _clusterHazards(widget.hazards, projector);
+          final clustered = clusterHazardsByPixels(
+            widget.hazards,
+            (h) {
+              final o = projector.toOffset(GeoPoint(latitude: h.lat, longitude: h.lng));
+              return (x: o.dx, y: o.dy);
+            },
+          );
 
           return Stack(
             fit: StackFit.expand,
@@ -137,7 +154,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
                         ),
                       for (final group in clustered)
                         _positionedCenter(
-                          group.center,
+                          Offset(group.centerX, group.centerY),
                           group.items.length == 1
                               ? ui.HazardMarker(
                                   type: _hazardType(group.items.single.type),
@@ -148,9 +165,11 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
                                 )
                               : ui.HazardCluster(
                                   count: group.items.length,
-                                  onTap: widget.onHazardTap == null
-                                      ? null
-                                      : () => widget.onHazardTap!(group.items.first),
+                                  onTap: widget.onClusterTap != null
+                                      ? () => widget.onClusterTap!(group.items)
+                                      : (widget.onHazardTap == null
+                                          ? null
+                                          : () => widget.onHazardTap!(group.items.first)),
                                 ),
                         ),
                       if (widget.userPosition != null)
@@ -164,7 +183,7 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
               ),
               Positioned(
                 left: AppSpace.s12,
-                bottom: AppSpace.s8,
+                bottom: widget.attributionBottomOffset,
                 child: IgnorePointer(
                   child: Container(
                     padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
@@ -196,45 +215,6 @@ class _StreetEyeMapViewState extends State<StreetEyeMapView> {
       );
 
   static ui.HazardType _hazardType(String apiType) => _hazardTypeFor(apiType);
-
-  List<_HazardGroup> _clusterHazards(List<HazardPoint> hazards, _MapProjector projector) {
-    final groups = <_HazardGroup>[];
-    for (final h in hazards) {
-      final pos = projector.toOffset(GeoPoint(latitude: h.lat, longitude: h.lng));
-      _HazardGroup? target;
-      for (final g in groups) {
-        if ((g.center - pos).distance < 48) {
-          target = g;
-          break;
-        }
-      }
-      if (target != null) {
-        target.add(h, pos);
-      } else {
-        groups.add(_HazardGroup(h, pos));
-      }
-    }
-    return groups;
-  }
-}
-
-class _HazardGroup {
-  _HazardGroup(HazardPoint first, Offset pos)
-      : items = [first],
-        _sumX = pos.dx,
-        _sumY = pos.dy;
-
-  final List<HazardPoint> items;
-  double _sumX;
-  double _sumY;
-
-  Offset get center => Offset(_sumX / items.length, _sumY / items.length);
-
-  void add(HazardPoint h, Offset pos) {
-    items.add(h);
-    _sumX += pos.dx;
-    _sumY += pos.dy;
-  }
 }
 
 class _MapProjector {
@@ -429,7 +409,9 @@ class _TileMap extends StatefulWidget {
     required this.userPosition,
     required this.destination,
     required this.onHazardTap,
+    required this.onClusterTap,
     required this.recenterToken,
+    required this.attributionBottomOffset,
   });
 
   final String urlTemplate;
@@ -439,7 +421,9 @@ class _TileMap extends StatefulWidget {
   final GeoPoint? userPosition;
   final GeoPoint? destination;
   final ValueChanged<HazardPoint>? onHazardTap;
+  final ValueChanged<List<HazardPoint>>? onClusterTap;
   final int recenterToken;
+  final double attributionBottomOffset;
 
   @override
   State<_TileMap> createState() => _TileMapState();
@@ -452,6 +436,7 @@ class _TileMapState extends State<_TileMap> {
 
   final MapController _controller = MapController();
   bool _ready = false;
+  double _zoom = 13.0;
   DateTime? _lastTileError;
 
   static LatLng _ll(GeoPoint p) => LatLng(p.latitude, p.longitude);
@@ -486,6 +471,19 @@ class _TileMapState extends State<_TileMap> {
     if (fit != null) _controller.fitCamera(fit);
   }
 
+  void _handleClusterTap(HazardClusterGroup group) {
+    final targetZoom = (_zoom + 2.0).clamp(5.0, 18.0);
+    if (_zoom < 17.0 && wouldSeparateAtZoom(group.items, targetZoom)) {
+      _controller.move(LatLng(group.centerLat, group.centerLng), targetZoom);
+      return;
+    }
+    if (widget.onClusterTap != null) {
+      widget.onClusterTap!(group.items);
+    } else if (widget.onHazardTap != null) {
+      widget.onHazardTap!(group.items.first);
+    }
+  }
+
   @override
   void dispose() {
     _controller.dispose();
@@ -500,6 +498,10 @@ class _TileMapState extends State<_TileMap> {
     final error = _lastTileError;
     final failing = error != null && DateTime.now().difference(error) < const Duration(seconds: 20);
     final cue = widget.turnCue;
+    final clustered = clusterHazardsByPixels(
+      widget.hazards,
+      (h) => projectWebMercator(h.lat, h.lng, _zoom),
+    );
     return Stack(
       fit: StackFit.expand,
       children: [
@@ -507,13 +509,23 @@ class _TileMapState extends State<_TileMap> {
           mapController: _controller,
           options: MapOptions(
             initialCenter: _city,
-            initialZoom: 13,
+            initialZoom: _zoom,
             initialCameraFit: _fit(),
             minZoom: 5,
             maxZoom: 19,
             backgroundColor: AppColors.mapLand,
             interactionOptions: const InteractionOptions(flags: InteractiveFlag.all & ~InteractiveFlag.rotate),
-            onMapReady: () => _ready = true,
+            onMapReady: () {
+              _ready = true;
+              final z = _controller.camera.zoom;
+              if (mounted && (z - _zoom).abs() > 0.05) {
+                setState(() => _zoom = z);
+              }
+            },
+            onPositionChanged: (camera, _) {
+              if (!mounted || (camera.zoom - _zoom).abs() <= 0.25) return;
+              setState(() => _zoom = camera.zoom);
+            },
           ),
           children: [
             TileLayer(
@@ -538,14 +550,21 @@ class _TileMapState extends State<_TileMap> {
             MarkerLayer(markers: [
               if (widget.destination != null) _marker(widget.destination!, const _DestinationPin()),
               if (cue != null) _marker(GeoPoint(latitude: cue.lat, longitude: cue.lng), const _TurnPin()),
-              for (final h in widget.hazards)
+              for (final group in clustered)
                 _marker(
-                  GeoPoint(latitude: h.lat, longitude: h.lng),
-                  ui.HazardMarker(
-                    type: _hazardTypeFor(h.type),
-                    verified: h.alertEligible,
-                    onTap: widget.onHazardTap == null ? null : () => widget.onHazardTap!(h),
-                  ),
+                  GeoPoint(latitude: group.centerLat, longitude: group.centerLng),
+                  group.items.length == 1
+                      ? ui.HazardMarker(
+                          type: _hazardTypeFor(group.items.single.type),
+                          verified: group.items.single.alertEligible,
+                          onTap: widget.onHazardTap == null
+                              ? null
+                              : () => widget.onHazardTap!(group.items.single),
+                        )
+                      : ui.HazardCluster(
+                          count: group.items.length,
+                          onTap: () => _handleClusterTap(group),
+                        ),
                 ),
               if (widget.userPosition != null) _marker(widget.userPosition!, const UserLocationDot()),
             ]),
@@ -553,7 +572,7 @@ class _TileMapState extends State<_TileMap> {
         ),
         Positioned(
           left: AppSpace.s12,
-          bottom: AppSpace.s8,
+          bottom: widget.attributionBottomOffset,
           child: IgnorePointer(
             child: Container(
               padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 4),
