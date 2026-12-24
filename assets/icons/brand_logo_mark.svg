@@ -1,0 +1,15 @@
+<svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="64" height="64" viewBox="0 0 64 64" fill="none" xmlns="http://www.w3.org/2000/svg">
+<g id="eye" clip-path="url(#clip0_0_246)">
+<path id="Road" d="M27.5 37H36.5L56 66H8L27.5 37Z" fill="#0B2470"/>
+<path id="Eye outline" d="M8 22C17 8 47 8 56 22C47 36 17 36 8 22Z" stroke-width="4.5" stroke-linejoin="round" stroke="white"/>
+<path id="Iris" d="M32 30.5C36.6944 30.5 40.5 26.6944 40.5 22C40.5 17.3056 36.6944 13.5 32 13.5C27.3056 13.5 23.5 17.3056 23.5 22C23.5 26.6944 27.3056 30.5 32 30.5Z" fill="#C2410C"/>
+<path id="Highlight" d="M35 21.5C36.3807 21.5 37.5 20.3807 37.5 19C37.5 17.6193 36.3807 16.5 35 16.5C33.6193 16.5 32.5 17.6193 32.5 19C32.5 20.3807 33.6193 21.5 35 21.5Z" fill="white"/>
+<path id="Lane dash 1" d="M32 42V46" stroke-width="3.5" stroke-linecap="round" stroke="white"/>
+<path id="Lane dash 2" d="M32 52V62" stroke-width="3.5" stroke-linecap="round" stroke="white"/>
+</g>
+<defs>
+<clipPath id="clip0_0_246">
+<rect width="64" height="64" fill="white"/>
+</clipPath>
+</defs>
+</svg>

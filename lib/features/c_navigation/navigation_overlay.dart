@@ -5,6 +5,7 @@ import '../../services/maps/map_models.dart';
 import '../../services/offline/offline_route_repository.dart';
 import '../../services/offline/streeteye_api.dart';
 import '../../services/radar/location_service.dart';
+import '../../services/radar/radar_models.dart';
 import '../../ui/theme/app_spacing.dart';
 import '../../ui/widgets/app_banner.dart';
 import '../../ui/widgets/app_icon.dart';
@@ -13,6 +14,7 @@ import '../../ui/widgets/trip_panel.dart';
 import '../../ui/widgets/trip_status.dart';
 import '../../ui/widgets/turn_banner.dart';
 import 'arrival_overlay.dart';
+import 'post_pass_verification_card.dart';
 import 'trip_controller.dart';
 
 /// The turn banner's arrow for [direction]; "straight on" uses the navigation arrow.
@@ -33,6 +35,7 @@ class NavigationOverlay extends StatelessWidget {
     required this.onReport,
     required this.onEndTrip,
     this.onGoHomeFromArrival,
+    this.onVotePostPass,
     this.apiBaseUrl = StreetEyeApi.defaultBaseUrl,
   });
 
@@ -42,6 +45,7 @@ class NavigationOverlay extends StatelessWidget {
   final VoidCallback onReport;
   final VoidCallback onEndTrip;
   final VoidCallback? onGoHomeFromArrival;
+  final void Function(HazardPoint hazard, VerificationResult result)? onVotePostPass;
   final String apiBaseUrl;
 
   @override
@@ -70,6 +74,7 @@ class NavigationOverlay extends StatelessWidget {
     final notice = _buildSingleNotice();
     final route = trip.activeRoute;
     final ending = trip.phase == TripPhase.ending;
+    final postPassHazard = trip.activePostPassPrompt;
 
     return Stack(
       children: [
@@ -89,25 +94,41 @@ class NavigationOverlay extends StatelessWidget {
             ],
           ),
         ),
-        Positioned(
-          right: AppSpace.s16,
-          bottom: 120 + MediaQuery.paddingOf(context).bottom * 0.5,
-          child: ReportFab(
-            onPressed: ending ? () {} : onReport,
+        if (postPassHazard != null && onVotePostPass != null)
+          Positioned(
+            left: AppSpace.s16,
+            right: AppSpace.s16,
+            bottom: MediaQuery.paddingOf(context).bottom + AppSpace.s16,
+            child: PostPassVerificationCard(
+              hazard: postPassHazard,
+              onVote: (result) {
+                trip.dismissPostPassPrompt();
+                onVotePostPass!(postPassHazard, result);
+              },
+              onDismiss: trip.dismissPostPassPrompt,
+            ),
+          )
+        else ...[
+          Positioned(
+            right: AppSpace.s16,
+            bottom: 120 + MediaQuery.paddingOf(context).bottom * 0.5,
+            child: ReportFab(
+              onPressed: ending ? () {} : onReport,
+            ),
           ),
-        ),
-        Positioned(
-          left: 0,
-          right: 0,
-          bottom: 0,
-          child: TripPanel(
-            timeLeft: route == null ? 'Đang dẫn đường' : _formatMinutes(route.durationSeconds),
-            details: _detailsText(),
-            exitLabel: ending ? 'Đang dừng...' : 'Kết thúc',
-            onVoice: trip.toggleMute,
-            onExit: ending ? () {} : onEndTrip,
+          Positioned(
+            left: 0,
+            right: 0,
+            bottom: 0,
+            child: TripPanel(
+              timeLeft: route == null ? 'Đang dẫn đường' : _formatMinutes(route.durationSeconds),
+              details: _detailsText(),
+              exitLabel: ending ? 'Đang dừng...' : 'Kết thúc',
+              onVoice: trip.toggleMute,
+              onExit: ending ? () {} : onEndTrip,
+            ),
           ),
-        ),
+        ],
       ],
     );
   }

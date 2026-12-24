@@ -8,9 +8,13 @@ import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:streeteye_test/features/b_map/hazard_cluster_sheet.dart';
 import 'package:streeteye_test/features/b_map/hazard_clusterer.dart';
+import 'package:streeteye_test/features/b_map/hazard_detail_modal.dart';
 import 'package:streeteye_test/features/c_navigation/flood_detour.dart';
 import 'package:streeteye_test/features/c_navigation/route_preview_panel.dart';
 import 'package:streeteye_test/features/c_navigation/trip_controller.dart';
+import 'package:streeteye_test/services/auth/api_session.dart';
+import 'package:streeteye_test/services/contributions/contribution_repository.dart';
+import 'package:streeteye_test/services/contributions/contribution_store.dart';
 import 'package:streeteye_test/services/maps/backend_map_service.dart';
 import 'package:streeteye_test/services/maps/map_models.dart';
 import 'package:streeteye_test/services/maps/map_service.dart';
@@ -27,6 +31,12 @@ import 'package:streeteye_test/ui/theme/app_theme.dart';
 
 import '../helpers/route_fixtures.dart';
 import '../helpers/temp_database.dart';
+
+class _Session implements SessionProvider {
+  @override
+  Future<ApiSession?> current({bool refresh = false}) async =>
+      const ApiSession(userId: 'u1', accessToken: 'tok');
+}
 
 class _SilentAudio implements TripAudio {
   @override
@@ -184,6 +194,47 @@ void main() {
     expect(selected?.id, 'c2');
     await tester.tap(find.text('Quay lại bản đồ'));
     expect(closed, isTrue);
+  });
+
+  testWidgets('C12–C14 route preview detail hides vote buttons and shows back button',
+      (tester) async {
+    final repo = ContributionRepository(
+      api: StreetEyeApi(client: MockClient((_) async => http.Response('{}', 503))),
+      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      sessions: _Session(),
+    );
+    addTearDown(repo.dispose);
+    final flood = HazardPoint(
+      id: 'h-c13',
+      type: 'flood',
+      severity: 'high',
+      lat: 10.774,
+      lng: 106.662,
+      alertEligible: true,
+      status: 'active',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Align(
+            alignment: Alignment.bottomCenter,
+            child: HazardDetailModal(
+              hazard: flood,
+              contributions: repo,
+              dataMode: 'demo',
+              previewOnly: true,
+              isSampleRoute: true,
+            ),
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Đoạn đường ngập'), findsOneWidget);
+    expect(find.text('Dữ liệu minh họa · xem trước khi khởi hành'), findsOneWidget);
+    expect(find.text('Vẫn còn'), findsNothing);
+    expect(find.text('Đã hết'), findsNothing);
+    expect(find.text('Quay lại bản đồ'), findsOneWidget);
   });
 
   test('C21 reroutes once after 3 consecutive off-route fixes > 40 m and respects 30 s cooldown',

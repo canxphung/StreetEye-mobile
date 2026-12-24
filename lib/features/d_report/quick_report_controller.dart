@@ -4,9 +4,11 @@ import 'package:geolocator/geolocator.dart';
 import '../../services/contributions/contribution.dart';
 import '../../services/contributions/contribution_repository.dart';
 
-/// Phases of the D1 -> D6 -> D3 / D5 / rejected quick-report sheet.
+/// Phases of the D1 -> D2 / D6 -> D3 / D4 / D5 / D7 / rejected quick-report sheet.
 enum QuickReportPhase {
   choosing,
+  weakGps,
+  savedDraft,
   sending,
   accepted,
   waitingNetwork,
@@ -20,16 +22,22 @@ enum QuickReportPhase {
 ///
 /// Guarantees (T01 / M04 / K03):
 /// - Captures `client_event_id`, timestamp, and GPS position at the instant D1 opens.
+/// - Weak GPS (> 25 m) opens D2 so the rider saves a local draft (D7) instead of
+///   sending a noisy coordinate without review.
 /// - Canceling produces 0 queued reports.
 /// - Choosing a hazard near the 4-second deadline races atomically with timeout,
 ///   creating at most 1 outbox item.
 /// - Shows D3 ([QuickReportPhase.accepted]) ONLY after parsing a valid matching
 ///   server receipt (`accepted == true`, matching `client_event_id`, non-empty `report_id`).
 class QuickReportController extends ChangeNotifier {
+  /// Matches [LocationService]'s 25 m filter so noisy fixes open D2 instead of auto-sending.
+  static const weakGpsAccuracyMeters = 25.0;
+
   QuickReportController({
     required this._repository,
     required Position? capturedPosition,
     required this._dataMode,
+    this.tripId,
     this._countdown = const Duration(seconds: 4),
     String? eventId,
     DateTime Function()? now,
@@ -39,13 +47,22 @@ class QuickReportController extends ChangeNotifier {
         capturedLatitude = capturedPosition?.latitude,
         capturedLongitude = capturedPosition?.longitude,
         capturedAccuracyM = capturedPosition?.accuracy,
-        capturedHeadingDeg = capturedPosition?.heading {
+        capturedHeadingDeg = capturedPosition?.heading,
+        capturedSpeedKmh =
+            capturedPosition != null && capturedPosition.speed.isFinite && capturedPosition.speed >= 0
+                ? capturedPosition.speed * 3.6
+                : null {
     _repository.addListener(_syncOutbox);
-    _startCountdown();
+    if (isWeakGps) {
+      _phase = QuickReportPhase.weakGps;
+    } else {
+      _startCountdown();
+    }
   }
 
   final ContributionRepository _repository;
   final String _dataMode;
+  final String? tripId;
   final Duration _countdown;
   final DateTime Function() _now;
 
@@ -55,6 +72,7 @@ class QuickReportController extends ChangeNotifier {
   final double? capturedLongitude;
   final double? capturedAccuracyM;
   final double? capturedHeadingDeg;
+  final double? capturedSpeedKmh;
 
   Timer? _tickTimer;
   Timer? _expireTimer;
@@ -72,8 +90,14 @@ class QuickReportController extends ChangeNotifier {
   HazardType? get chosenType => _chosenType;
   bool get timedOut => _timedOut;
   double get remainingFraction => _remainingFraction;
+  int get countdownSeconds => _countdown.inSeconds.clamp(1, 30);
   int get remainingSeconds => (_remainingFraction * _countdown.inSeconds).ceil().clamp(0, _countdown.inSeconds);
   bool get hasValidLocation => capturedLatitude != null && capturedLongitude != null;
+  bool get isWeakGps =>
+      hasValidLocation &&
+      capturedAccuracyM != null &&
+      capturedAccuracyM! > weakGpsAccuracyMeters;
+  int get queuedCount => _repository.count(OutboxStatus.queued);
   ReportReceipt? get receipt => _receipt;
   String? get rejectionCode => _rejectionCode;
 
@@ -92,12 +116,38 @@ class QuickReportController extends ChangeNotifier {
     });
   }
 
-  /// Cancels D1 without creating any report.
+  /// Cancels D1/D2 without creating any report.
   void cancel() {
     if (_resolved) return;
     _resolved = true;
     _cancelTimers();
     _phase = QuickReportPhase.cancelled;
+    _changed();
+  }
+
+  /// D2 -> D7: saves a weak-GPS report locally for post-ride review instead of sending.
+  Future<void> saveDraft() async {
+    if (_resolved || _disposed) return;
+    if (!hasValidLocation) {
+      cancel();
+      return;
+    }
+    _resolved = true;
+    _cancelTimers();
+    await _repository.recordBump(
+      BumpCandidate(
+        id: capturedEventId,
+        observedAt: capturedAt,
+        latitude: capturedLatitude!,
+        longitude: capturedLongitude!,
+        accuracyM: capturedAccuracyM,
+        headingDeg: cleanHeading(capturedHeadingDeg),
+        speedKmh: capturedSpeedKmh,
+        peakG: 0,
+        tripId: tripId,
+      ),
+    );
+    _phase = QuickReportPhase.savedDraft;
     _changed();
   }
 
@@ -132,7 +182,12 @@ class QuickReportController extends ChangeNotifier {
   }
 
   void _syncOutbox() {
-    if (!_resolved || _phase == QuickReportPhase.cancelled || _disposed) return;
+    if (!_resolved ||
+        _phase == QuickReportPhase.cancelled ||
+        _phase == QuickReportPhase.savedDraft ||
+        _disposed) {
+      return;
+    }
     final item = _repository.itemById(capturedEventId);
     if (item == null) return;
 

@@ -3,6 +3,9 @@ import '../../app/app_dependencies.dart';
 import '../../ui/widgets/app_bottom_nav.dart';
 import '../b_map/map_home_screen.dart';
 import '../c_navigation/trip_controller.dart';
+import 'contributions_tab_screen.dart';
+import 'me_tab_screen.dart';
+import 'trips_tab_screen.dart';
 
 /// Main four-tab shell hosting B2/C2/C3 (`Bản đồ`), F1/F2 (`Chuyến đi`),
 /// F3/F5 (`Đóng góp`), and F4 (`Tôi`).
@@ -50,9 +53,18 @@ class _MainShellScreenState extends State<MainShellScreen> {
             index: _currentTab.index,
             children: [
               MapHomeScreen(dependencies: deps),
-              const _TabPlaceholder(title: 'Chuyến đi'),
-              const _TabPlaceholder(title: 'Đóng góp'),
-              const _TabPlaceholder(title: 'Tôi'),
+              TripsTabScreen(
+                contributions: deps.contributions,
+                onStartFirstTrip: () => _selectTab(AppTab.map),
+              ),
+              ContributionsTabScreen(
+                contributions: deps.contributions,
+                sessions: deps.sessionProvider,
+                api: deps.adminApi,
+                supabaseAuth: deps.supabaseAuth,
+                permissions: deps.permissions,
+              ),
+              MeTabScreen(dependencies: deps),
             ],
           ),
           bottomNavigationBar: hideBottomNav
@@ -64,17 +76,5 @@ class _MainShellScreenState extends State<MainShellScreen> {
         );
       },
     );
-  }
-}
-
-/// Empty tab body until the F1–F5 screens are wired in.
-class _TabPlaceholder extends StatelessWidget {
-  const _TabPlaceholder({required this.title});
-
-  final String title;
-
-  @override
-  Widget build(BuildContext context) {
-    return SafeArea(child: Center(child: Text(title)));
   }
 }

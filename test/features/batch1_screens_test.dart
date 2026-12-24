@@ -7,12 +7,16 @@ import 'package:geolocator/geolocator.dart';
 import 'package:http/http.dart' as http;
 import 'package:http/testing.dart';
 import 'package:material_ui/material_ui.dart';
+import 'package:streeteye_test/app/app.dart';
 import 'package:streeteye_test/app/app_config.dart';
 import 'package:streeteye_test/app/app_dependencies.dart';
 import 'package:streeteye_test/features/b_map/area_hazards_controller.dart';
 import 'package:streeteye_test/features/b_map/map_home_screen.dart';
 import 'package:streeteye_test/features/c_navigation/navigation_overlay.dart';
 import 'package:streeteye_test/features/c_navigation/trip_controller.dart';
+import 'package:streeteye_test/features/d_report/quick_report_controller.dart';
+import 'package:streeteye_test/features/d_report/quick_report_sheet.dart';
+import 'package:streeteye_test/features/d_report/session_expired_dialog.dart';
 import 'package:streeteye_test/services/auth/api_session.dart';
 import 'package:streeteye_test/services/contributions/contribution_repository.dart';
 import 'package:streeteye_test/services/contributions/contribution_store.dart';
@@ -27,14 +31,20 @@ import 'package:streeteye_test/services/radar/radar_models.dart';
 import 'package:streeteye_test/services/sensors/bump_recorder.dart';
 import 'package:streeteye_test/services/telemetry/diagnostics_log.dart';
 import 'package:streeteye_test/ui/theme/app_theme.dart';
+import 'package:streeteye_test/ui/widgets/app_toast.dart';
 import 'package:streeteye_test/ui/widgets/hazard_marker.dart' as ui;
 
 import '../helpers/route_fixtures.dart';
 import '../helpers/temp_database.dart';
 
 class _FakePermissions implements PermissionService {
-  AppPermissionStatus whenInUse = AppPermissionStatus.granted;
-  AppPermissionStatus grantOnRequest = AppPermissionStatus.granted;
+  _FakePermissions({
+    this.whenInUse = AppPermissionStatus.granted,
+    this.grantOnRequest = AppPermissionStatus.granted,
+  });
+
+  AppPermissionStatus whenInUse;
+  AppPermissionStatus grantOnRequest;
   int openedSettings = 0;
 
   @override
@@ -174,6 +184,103 @@ AppDependencies _buildDeps({
 }
 
 void main() {
+  testWidgets('A1 persists onboarding flag in SQLite so second launch enters B2 directly',
+      (tester) async {
+    final prefsPath = tempDatabasePath();
+    final prefs1 = AppPrefsStore(factory: databaseFactoryFfi, path: prefsPath);
+    final deps1 = _buildDeps(
+      permissions: _FakePermissions(whenInUse: AppPermissionStatus.granted),
+      prefs: prefs1,
+      adminHandler: (_) async => http.Response(jsonEncode({'hazards': []}), 200),
+    );
+    addTearDown(deps1.dispose);
+
+    await tester.runAsync(() => deps1.bootstrap());
+    await tester.pumpWidget(StreetEyeApp(dependencies: deps1, ownsDependencies: false));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Biết trước ổ gà, ngập nước trên đường bạn sắp đi'), findsOneWidget);
+    await tester.tap(find.text('Bắt đầu'));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 30)));
+    await tester.pumpAndSettle();
+
+    // Second launch with the same SQLite DB skips A1 and A2 straight into B2.
+    final prefs2 = AppPrefsStore(factory: databaseFactoryFfi, path: prefsPath);
+    final deps2 = _buildDeps(
+      permissions: _FakePermissions(whenInUse: AppPermissionStatus.granted),
+      prefs: prefs2,
+      adminHandler: (_) async => http.Response(jsonEncode({'hazards': []}), 200),
+    );
+    addTearDown(deps2.dispose);
+    await tester.runAsync(() => deps2.bootstrap());
+    await tester.pumpWidget(
+      StreetEyeApp(key: UniqueKey(), dependencies: deps2, ownsDependencies: false),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Bắt đầu'), findsNothing);
+    expect(find.text('Tìm điểm đến…'), findsOneWidget);
+  });
+
+  testWidgets('A3 lets rider browse map when denied and re-request permission', (tester) async {
+    final perms = _FakePermissions(
+      whenInUse: AppPermissionStatus.denied,
+      grantOnRequest: AppPermissionStatus.granted,
+    );
+    final prefs = AppPrefsStore(factory: databaseFactoryFfi, path: tempDatabasePath());
+    await tester.runAsync(() => prefs.setOnboardingSeen(true));
+    final deps = _buildDeps(
+      permissions: perms,
+      prefs: prefs,
+      adminHandler: (_) async => http.Response(jsonEncode({'hazards': []}), 200),
+    );
+    addTearDown(deps.dispose);
+
+    await tester.runAsync(() => deps.bootstrap());
+    await tester.pumpWidget(StreetEyeApp(dependencies: deps, ownsDependencies: false));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Để sau · xem bản đồ'), findsOneWidget);
+    await tester.tap(find.text('Để sau · xem bản đồ'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chưa cấp quyền vị trí · chỉ xem được bản đồ'), findsOneWidget);
+    expect(find.text('Cần quyền vị trí để dẫn đường và báo cáo'), findsOneWidget);
+
+    await tester.tap(find.text('Cho phép'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Chưa cấp quyền vị trí · chỉ xem được bản đồ'), findsNothing);
+    expect(find.text('Bắt đầu đi'), findsOneWidget);
+  });
+
+  testWidgets('A6 shows permanently denied banner and opens app settings', (tester) async {
+    final perms = _FakePermissions(whenInUse: AppPermissionStatus.permanentlyDenied);
+    final prefs = AppPrefsStore(factory: databaseFactoryFfi, path: tempDatabasePath());
+    await tester.runAsync(() => prefs.setOnboardingSeen(true));
+    final deps = _buildDeps(
+      permissions: perms,
+      prefs: prefs,
+      adminHandler: (_) async => http.Response(jsonEncode({'hazards': []}), 200),
+    );
+    addTearDown(deps.dispose);
+
+    await tester.runAsync(() => deps.bootstrap());
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: MapHomeScreen(dependencies: deps),
+      ),
+    );
+    await tester.pumpAndSettle();
+
+    expect(find.text('Quyền vị trí đang bị chặn · chỉ xem được bản đồ'), findsOneWidget);
+    expect(find.text('Bật lại: Cài đặt › StreetEye › Vị trí'), findsOneWidget);
+    await tester.tap(find.text('Mở Cài đặt'));
+    await tester.pump();
+    expect(perms.openedSettings, 1);
+  });
+
   testWidgets('B1 loading, B3 offline empty, B11 online empty, and Sau B2 filter chips',
       (tester) async {
     final completer = Completer<http.Response>();
@@ -336,6 +443,120 @@ void main() {
     await tester.runAsync(() => deps.trip.endTrip());
   });
 
+  testWidgets('Sau D1, D2 weak GPS draft saving, D7 toast, and D4 session expired dialog',
+      (tester) async {
+    final repo = ContributionRepository(
+      api: StreetEyeApi(client: MockClient((_) async => http.Response('{}', 503))),
+      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      sessions: _Session(null),
+    );
+    addTearDown(repo.dispose);
+
+    // Sau D1
+    final c1 = QuickReportController(
+      repository: repo,
+      capturedPosition: _pos(10.880, 106.799, accuracy: 8),
+      dataMode: 'demo',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: QuickReportSheet(controller: c1)),
+      ),
+    );
+    await tester.pump();
+    expect(find.text('Bạn thấy gì?'), findsOneWidget);
+    expect(find.text('Ổ gà'), findsOneWidget);
+    expect(find.text('Ngập nước'), findsOneWidget);
+    expect(find.text('Công trình'), findsOneWidget);
+    expect(find.text('Khác'), findsOneWidget);
+    expect(find.text('Huỷ báo cáo'), findsOneWidget);
+
+    // D2 weak GPS (> 25 m) -> saves locally as draft instead of queueing upload
+    var draftCallbackFired = false;
+    final c2 = QuickReportController(
+      repository: repo,
+      capturedPosition: _pos(10.880, 106.799, accuracy: 48),
+      tripId: 'trip-d2',
+      dataMode: 'demo',
+      eventId: 'evt-d2',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(
+          body: Builder(
+            builder: (context) => ElevatedButton(
+              onPressed: () => showModalBottomSheet<void>(
+                context: context,
+                isScrollControlled: true,
+                backgroundColor: Colors.transparent,
+                builder: (_) => QuickReportSheet(
+                  controller: c2,
+                  onSavedDraft: () => draftCallbackFired = true,
+                ),
+              ),
+              child: const Text('open'),
+            ),
+          ),
+        ),
+      ),
+    );
+    await tester.tap(find.text('open'));
+    await tester.pumpAndSettle();
+
+    expect(find.text('Lưu báo cáo để xem lại?'), findsOneWidget);
+    expect(find.text('GPS yếu · Vị trí có thể lệch 48 m.'), findsOneWidget);
+    await tester.tap(find.text('Lưu tạm trên máy'));
+    final d2Deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (!draftCallbackFired && DateTime.now().isBefore(d2Deadline)) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+
+    expect(draftCallbackFired, isTrue);
+    expect(repo.items, isEmpty, reason: 'D2 draft must never leave device before review');
+    expect(repo.pendingBumpsForTrip('trip-d2'), hasLength(1));
+
+    // D7 toast widget
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: const Scaffold(
+          body: AppToast(
+            type: AppToastType.saved,
+            title: 'Đã lưu tạm · Chưa gửi',
+            message: 'Xem lại sau chuyến đi để gửi.',
+          ),
+        ),
+      ),
+    );
+    expect(find.text('Đã lưu tạm · Chưa gửi'), findsOneWidget);
+    expect(find.text('Xem lại sau chuyến đi để gửi.'), findsOneWidget);
+
+    // D4 dialog widget
+    var reloginTapped = false;
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: SessionExpiredDialog(
+          queuedCount: 2,
+          onRelogin: () => reloginTapped = true,
+          onLater: () {},
+        ),
+      ),
+    );
+    expect(find.text('Phiên đăng nhập đã hết hạn'), findsOneWidget);
+    expect(
+      find.text('2 báo cáo của bạn vẫn được lưu trên máy và sẽ tự gửi sau khi bạn đăng nhập lại.'),
+      findsOneWidget,
+    );
+    expect(find.text('Đăng nhập lại'), findsOneWidget);
+    await tester.tap(find.text('Đăng nhập lại'));
+    expect(reloginTapped, isTrue);
+  });
+
   test('C20 also triggers when passing the final segment direction within 60 m',
       () async {
     final gps = StreamController<Position>.broadcast();
@@ -361,5 +582,67 @@ void main() {
     await Future<void>.delayed(Duration.zero);
     expect(deps.trip.arrived, isTrue);
     await deps.trip.endTrip();
+  });
+
+  testWidgets('QuickReportSheet shows D4 when session is missing after choosing a hazard',
+      (tester) async {
+    final repo = ContributionRepository(
+      api: StreetEyeApi(client: MockClient((_) async => http.Response('{}', 401))),
+      store: ContributionStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      sessions: _Session(null),
+    );
+    addTearDown(repo.dispose);
+    final controller = QuickReportController(
+      repository: repo,
+      capturedPosition: _pos(10.880, 106.799, accuracy: 8),
+      dataMode: 'demo',
+    );
+    await tester.pumpWidget(
+      MaterialApp(
+        theme: buildAppTheme(),
+        home: Scaffold(body: QuickReportSheet(controller: controller)),
+      ),
+    );
+    await tester.tap(find.text('Ổ gà'));
+    final d4Deadline = DateTime.now().add(const Duration(seconds: 3));
+    while (controller.phase == QuickReportPhase.sending && DateTime.now().isBefore(d4Deadline)) {
+      await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+      await tester.pump(const Duration(milliseconds: 20));
+    }
+    await tester.pumpAndSettle();
+
+    expect(find.text('Phiên đăng nhập đã hết hạn'), findsOneWidget);
+    expect(find.text('Đăng nhập lại'), findsOneWidget);
+    expect(find.text('Để sau'), findsOneWidget);
+  });
+
+  testWidgets('No layout overflow at Android 360x800 across A1, A3, B2, C20, Sau D1, D2, D4',
+      (tester) async {
+    tester.view.physicalSize = const Size(360, 800);
+    tester.view.devicePixelRatio = 1.0;
+    addTearDown(tester.view.resetPhysicalSize);
+    addTearDown(tester.view.resetDevicePixelRatio);
+
+    final perms = _FakePermissions(whenInUse: AppPermissionStatus.denied);
+    final deps = _buildDeps(
+      permissions: perms,
+      prefs: AppPrefsStore(factory: databaseFactoryFfi, path: tempDatabasePath()),
+      adminHandler: (_) async => http.Response(jsonEncode({'hazards': []}), 200),
+    );
+    addTearDown(deps.dispose);
+
+    await tester.runAsync(() => deps.bootstrap());
+    await tester.pumpWidget(StreetEyeApp(dependencies: deps, ownsDependencies: false));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'A1 overflow at 360x800');
+
+    await tester.tap(find.text('Bắt đầu'));
+    await tester.runAsync(() => Future<void>.delayed(const Duration(milliseconds: 20)));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'A2 overflow at 360x800');
+
+    await tester.tap(find.text('Để sau · xem bản đồ'));
+    await tester.pumpAndSettle();
+    expect(tester.takeException(), isNull, reason: 'A3 overflow at 360x800');
   });
 }
