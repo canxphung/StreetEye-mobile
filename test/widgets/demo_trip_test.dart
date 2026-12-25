@@ -202,12 +202,7 @@ void main() {
     for (var second = 0; second < 200; second++) {
       await tester.pump(const Duration(seconds: 1));
       wasOffRoute |= controller.isOffRoute;
-      if (controller.recentlyPassedHazard != null && second < 60) {
-        // A vote on a sample hazard stays in the app.
-        await tester.tap(find.text('Vẫn còn'));
-        await tester.pump();
-        expect(find.text('Đây là điểm mẫu của chuyến demo'), findsOneWidget);
-      }
+      expect(controller.recentlyPassedHazard, isNull, reason: 'the bike never slows down');
     }
     expect(audio.hazards, ['pothole', 'roadwork', 'flood']);
     expect(wasOffRoute, isFalse);
@@ -249,9 +244,19 @@ void main() {
 
     var weakSeconds = 0;
     var wasOffRoute = false;
+    final asked = <String>[];
     for (var second = 0; second < 210; second++) {
       await tester.pump(const Duration(seconds: 1));
       wasOffRoute |= controller.isOffRoute;
+      final passed = controller.recentlyPassedHazard;
+      if (passed != null) {
+        asked.add(passed.type);
+        expect(controller.currentPosition!.speed, 0, reason: 'asks at the red light');
+        // A vote on a sample hazard stays in the app.
+        await tester.tap(find.text('Vẫn còn'));
+        await tester.pump();
+        expect(find.text('Đây là điểm mẫu của chuyến demo'), findsOneWidget);
+      }
       if (!controller.isGpsWeak) continue;
       weakSeconds++;
       if (weakSeconds == 5) {
@@ -264,6 +269,7 @@ void main() {
             tester, () => controller.contributions.pendingBumps.any((b) => b.isManualDraft));
       }
     }
+    expect(asked, ['roadwork']);
     expect(weakSeconds, closeTo(25, 2));
     expect(controller.isGpsWeak, isFalse);
     expect(wasOffRoute, isFalse);

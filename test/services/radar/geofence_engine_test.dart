@@ -231,7 +231,7 @@ void main() {
     });
   });
 
-    group('Post-pass Hazard Verification (Issue 1)', () {
+  group('Post-pass Hazard Verification (Issue 1)', () {
     test('Fires onPassedHazard only after passing, not at 95m ahead', () {
       HazardPoint? passed;
 
@@ -309,36 +309,28 @@ void main() {
 
   group('Trip Reset (Issue 2)', () {
     test('Re-alerts hazard and turn cue on a new trip after reset()', () {
-      String? approachedTurn;
+      final turns = <String>[];
+      // 76 m before the hazard, then 76 m before the turn.
+      List<HazardPoint> ride() => [
+            for (final lng in [106.7983, 106.7993])
+              ...engine.evaluate(
+                userLat: 10.880,
+                userLng: lng,
+                userHeading: 90,
+                hazards: [pothole],
+                turnCues: [turnCue],
+                onApproachingTurn: (c) => turns.add(c.maneuverId),
+                onPassedTurn: (_) {},
+              ),
+          ];
 
-      // Trip 1: alert hazard & turn
-      final trip1Alerts = engine.evaluate(
-        userLat: 10.880,
-        userLng: 106.7983,
-        userHeading: 90,
-        hazards: [pothole],
-        turnCues: [turnCue],
-        onApproachingTurn: (c) => approachedTurn = c.maneuverId,
-        onPassedTurn: (_) {},
-      );
-      expect(trip1Alerts.length, 1);
+      expect(ride().single.id, 'h1');
+      expect(ride(), isEmpty, reason: 'one alert per hazard in the same trip');
+      expect(turns, ['turn-1']);
 
-      // Still < 150m away: reset for Trip 2
       engine.reset();
-      approachedTurn = null;
-
-      // Trip 2: same position must alert again
-      final trip2Alerts = engine.evaluate(
-        userLat: 10.880,
-        userLng: 106.7983,
-        userHeading: 90,
-        hazards: [pothole],
-        turnCues: [turnCue],
-        onApproachingTurn: (c) => approachedTurn = c.maneuverId,
-        onPassedTurn: (_) {},
-      );
-      expect(trip2Alerts.length, 1);
-      expect(trip2Alerts.first.id, 'h1');
+      expect(ride().single.id, 'h1');
+      expect(turns, ['turn-1', 'turn-1']);
     });
   });
 
